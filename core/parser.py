@@ -283,7 +283,10 @@ class Parser:
         value = None
         if self.peek().type == TokType.ASSIGN:
             self.advance()
-            value = self.parse_bare_call(self.parse_expr())
+            value = self.parse_expr()
+        elif self.peek().type == TokType.IDENT and self.peek().value.lower() in NEW:
+            # пусть пёс новый Собака "Шарик" — создание объекта без '='
+            value = self.parse_expr()
         return Let(name, type_, value, line)
 
     def parse_assign_or_expr(self):
@@ -291,9 +294,9 @@ class Parser:
         expr = self.parse_expr()
         if self.peek().type == TokType.ASSIGN:
             self.advance()
-            value = self.parse_bare_call(self.parse_expr())
+            value = self.parse_expr()
             return Assign(expr, value, line)
-        return ExprStmt(self.parse_bare_call(expr), line)
+        return ExprStmt(expr, line)
 
     def parse_print(self):
         line = self.peek().line
@@ -302,18 +305,9 @@ class Parser:
         fg, bg, styles = None, None, []
 
         if not self._is_print_terminator() and not self._is_print_modifier():
-            first = self.parse_bare_call(self.parse_expr())
-            # Если это модульный вызов — дособираем аргументы
-            if isinstance(first, Attr) and isinstance(first.obj, Name) and self._is_module_name(first.obj.name):
-                # бесскобочный вызов
-                call_args = []
-                if self._starts_expr(self.peek()):
-                    call_args.append(self.parse_expr())
-                    while self.peek().type == TokType.COMMA:
-                        self.advance()
-                        call_args.append(self.parse_expr())
-                first = Call(first, call_args, line)
-            args.append(first)
+            # Бесскобочные вызовы (цвет.радуга "x", рандом.число 1, 100)
+            # собирает сам parse_expr через постфикс
+            args.append(self.parse_expr())
             while self.peek().type == TokType.COMMA:
                 self.advance()
                 if self._is_print_terminator() or self._is_print_modifier():
@@ -388,36 +382,27 @@ class Parser:
                 "богатый", "rich", "вопрос", "ask",
             }
 
-    def parse_bare_call(self, node):
-        """Если node — Attr модульной функции и дальше идут аргументы,
-        оборачивает в Call (бесскобочный вызов). Иначе возвращает как есть."""
-        if isinstance(node, Attr) and isinstance(node.obj, Name) \
-                and self._is_module_name(node.obj.name) \
-                and self._starts_expr(self.peek()):
-            call_args = [self.parse_expr()]
-            while self.peek().type == TokType.COMMA:
-                self.advance()
-                call_args.append(self.parse_expr())
-            return Call(node, call_args, node.line)
-        return node
+    # Идентификаторы, которые НЕ могут быть аргументами бесскобочного вызова:
+    # операторы словами, модификаторы печати, опции циклов и т.п.
+    _NOT_ARG_WORDS = (
+        COLOR | BG | STYLES |
+        AND | OR | NOT | EQ | NEQ | GT | LT | GTE | LTE |
+        ADD | SUB | MUL | DIV | MOD |
+        IN | STEP | EXCLUSIVE | STRICT
+    )
 
     def _starts_expr(self, t):
-        if t.type in (TokType.NUMBER, TokType.STRING,
-                    TokType.LPAREN, TokType.LBRACK, TokType.LBRACE):
-            return True
-        if t.type == TokType.OP and t.value == "-":
+        """Может ли токен начинать аргумент бесскобочного вызова
+        (после модуль.функция / объект.метод).
+
+        Скобки и квадраты не входят сюда: вызов со скобками и индексацию
+        обрабатывает сам постфиксный цикл. Операторы (в т.ч. '-') не входят:
+        без этого `л.длина - 1` превратилось бы в вызов `л.длина(-1)`."""
+        if t.type in (TokType.NUMBER, TokType.STRING, TokType.LBRACE):
             return True
         if t.type == TokType.IDENT:
             w = t.value.lower()
-            # модификаторы печати не начинают выражение в этом контексте
-            if w in COLOR or w in BG or w in STYLES:
-                nxt = self.peek(1)
-                # но цвет.радуга — начинают (это вызов)
-                if nxt and nxt.type == TokType.DOT:
-                    return True
-                return False
-            # ключевые слова-операторы тоже не аргументы
-            if w in (AND | OR | NOT):
+            if w in self._NOT_ARG_WORDS:
                 return False
             return True
         return False
@@ -753,13 +738,15 @@ class Parser:
         return self.parse_postfix()
 
     def parse_postfix(self):
-        expr = self.parse_primary()
+        expr = self._maybe_call(self.parse_primary())
         while True:
             t = self.peek()
             if t.type == TokType.DOT:
                 self.advance()
                 attr = self.consume(TokType.IDENT).value
                 expr = Attr(expr, attr, t.line)
+                # Бесскобочный вызов: модуль.функция АРГУМЕНТЫ / л.метод АРГУМЕНТЫ
+                expr = self._maybe_call(expr)
             elif t.type == TokType.LBRACK:
                 self.advance()
                 idx = self.parse_expr()
@@ -778,6 +765,47 @@ class Parser:
             else:
                 break
         return expr
+
+    def _maybe_call(self, node):
+        """Превращает выражение в Call (бесскобочный вызов).
+
+        - Модульный атрибут (цвет.палитра, рандом.монетка) вызывается даже
+          без аргументов — модульные объекты это всегда функции.
+        - Обычный атрибут (л.добавить, с.разбить) и имя (удвоить 21,
+          новый Собака "Шарик") вызываются только если сразу идут аргументы;
+          иначе это значение (л.длина, с.верх).
+        - Перед '=', '.', '(' и '[' не трогаем — это присваивание,
+          цепочка атрибутов, обычный вызов или индекс.
+        """
+        if not isinstance(node, (Attr, Name)):
+            return node
+        if self.peek().type in (TokType.ASSIGN, TokType.DOT,
+                                TokType.LPAREN, TokType.LBRACK):
+            return node
+
+        has_args = self._starts_expr(self.peek())
+
+        if isinstance(node, Name):
+            # Простое имя: вызываем только при явных аргументах
+            # (удвоить 21, новый Собака "Шарик"). Без аргументов это
+            # значение — не оборачиваем, чтобы не ломать переменные,
+            # совпадающие с именами модулей (пусть текст = "х").
+            if not has_args:
+                return node
+        else:
+            is_module = isinstance(node.obj, Name) and self._is_module_name(node.obj.name)
+            if not is_module and not has_args:
+                return node
+            if not has_args:
+                # Модульный атрибут без аргументов — это вызов
+                # (цвет.палитра, рандом.монетка)
+                return Call(node, [], node.line)
+
+        args = [self.parse_expr()]
+        while self.peek().type == TokType.COMMA:
+            self.advance()
+            args.append(self.parse_expr())
+        return Call(node, args, node.line)
 
     def parse_primary(self):
         t = self.peek()
@@ -835,6 +863,13 @@ class Parser:
             if w in NULL:
                 self.advance()
                 return Null(t.line)
+            if w in NEW:
+                # создание объекта: новый Собака "Шарик" / новый Собака(...)
+                self.advance()
+                node = self.parse_postfix()
+                if not isinstance(node, Call):
+                    node = Call(node, [], t.line)
+                return node
             if w in INPUT:
                 self.advance()
                 prompt = None

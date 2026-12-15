@@ -208,9 +208,23 @@ def __b_show_palette():
             print("  " + name + ": " + hex_c)
 
 
+def __b_str(v):
+    """Строковое представление b: None → "ничего", True/False → истина/ложь."""
+    if v is None:
+        return "ничего"
+    if v is True:
+        return "истина"
+    if v is False:
+        return "ложь"
+    if isinstance(v, type):
+        return "<класс %s>" % v.__name__
+    if callable(v) and hasattr(v, "__name__"):
+        return "<функция %s>" % v.__name__
+    return str(v)
+
+
 # ===== Программа =====
 __b_print('Привет, мир!', fg='зелёный', bg=None, styles=['жирный'])
-print('b lang работает!')
-(lambda _a0: __b_rainbow(_a0))
+__b_rainbow('b lang работает!')
 имя = __b_coerce('программист', 'string')
-__b_print(f'Привет, {имя}!', fg='золотой', bg=None, styles=[])
+__b_print(f'Привет, {__b_str(имя)}!', fg='золотой', bg=None, styles=[])

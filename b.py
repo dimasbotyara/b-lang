@@ -107,7 +107,7 @@ def main():
         filename = args[1]
         if not os.path.exists(filename):
             print(f"❌ Файл не найден: {filename}")
-            return
+            sys.exit(1)
 
         cprint(f"🔍 Анализ кода {filename}...", fg="бирюзовый", styles=["bold"])
 
@@ -133,35 +133,64 @@ def main():
         except BError as e:
             print() # отступ
             handle_error(e, filename)
+            sys.exit(1)
         except Exception as e:
             print()
             from core.errors import handle_python_error
             handle_python_error(e, filename)
+            sys.exit(1)
         return
 
     # --- Команды транспайлера ---
     if args[0] in ("--сухо", "--dry"):
         if len(args) < 2:
             print("❌ Укажи файл!")
-            return
+            sys.exit(1)
         from core.transpiler import transpile_file
-        print(transpile_file(args[1]))
+        from core.errors import BError, handle_error, handle_python_error
+        filename = args[1]
+        if not os.path.exists(filename):
+            print(f"❌ Файл не найден: {filename}")
+            sys.exit(1)
+        try:
+            print(transpile_file(filename))
+        except BError as e:
+            handle_error(e, filename)
+            sys.exit(1)
+        except Exception as e:
+            handle_python_error(e, filename)
+            sys.exit(1)
         return
 
     if args[0] in ("--транспилировать", "--transpile", "--py"):
         if len(args) < 2:
             print("❌ Укажи файл!")
-            return
+            sys.exit(1)
         from core.transpiler import transpile_to_file
-        out = transpile_to_file(args[1])
+        from core.errors import BError, handle_error, handle_python_error
+        filename = args[1]
+        if not os.path.exists(filename):
+            print(f"❌ Файл не найден: {filename}")
+            sys.exit(1)
+        try:
+            out = transpile_to_file(filename)
+        except BError as e:
+            handle_error(e, filename)
+            sys.exit(1)
+        except Exception as e:
+            handle_python_error(e, filename)
+            sys.exit(1)
         print(f"✅ Сохранено: {out}")
         return
 
     if args[0] == "build":
         if len(args) < 2:
             print("❌ Укажи файл!")
-            return
+            sys.exit(1)
         from core.compiler import build
+        if not os.path.exists(args[1]):
+            print(f"❌ Файл не найден: {args[1]}")
+            sys.exit(1)
         build(args[1])
         return
 
@@ -169,11 +198,14 @@ def main():
     if args[0] in ("--дебаг", "--debug"):
         if len(args) < 2:
             print("❌ Укажи файл!")
-            return
+            sys.exit(1)
         from core.interpreter import Interpreter
         from core.lexer import tokenize
         from core.parser import Parser
         from core.errors import BError, handle_error
+        if not os.path.exists(args[1]):
+            print(f"❌ Файл не найден: {args[1]}")
+            sys.exit(1)
         try:
             src = Path(args[1]).read_text(encoding="utf-8")
             tokens = tokenize(src)
@@ -181,18 +213,20 @@ def main():
             Interpreter(debug=True, filename=args[1]).run(ast)
         except BError as e:
             handle_error(e, args[1])
+            sys.exit(1)
         except KeyboardInterrupt:
             print("\n☠️  Программа прервана. / Interrupted.")
         except Exception as e:
             from core.errors import handle_python_error
             handle_python_error(e, args[1])
+            sys.exit(1)
         return
 
     # --- Обычный запуск ---
     filename = args[0]
     if not os.path.exists(filename):
         print(f"❌ Файл не найден: {filename}")
-        return
+        sys.exit(1)
 
     from core.interpreter import Interpreter
     from core.lexer import tokenize
@@ -206,11 +240,13 @@ def main():
         Interpreter(filename=filename).run(ast)
     except BError as e:
         handle_error(e, filename)
+        sys.exit(1)
     except KeyboardInterrupt:
         print("\n☠️  Программа прервана. / Interrupted.")
     except Exception as e:
         from core.errors import handle_python_error
         handle_python_error(e, filename)
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

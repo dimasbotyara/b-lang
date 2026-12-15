@@ -129,8 +129,18 @@ class Interpreter:
             cprint(label, fg="бирюзовый", styles=["bold"])
 
         start = time.time()
-        for stmt in program.body:
-            self.exec_stmt(stmt, self.global_scope)
+        try:
+            for stmt in program.body:
+                self.exec_stmt(stmt, self.global_scope)
+        except ReturnSignal:
+            line = getattr(stmt, "line", None)
+            raise BRuntimeError("'вернуть' можно только внутри функции", line=line)
+        except BreakSignal:
+            line = getattr(stmt, "line", None)
+            raise BRuntimeError("'прервать' можно только внутри цикла", line=line)
+        except ContinueSignal:
+            line = getattr(stmt, "line", None)
+            raise BRuntimeError("'продолжить' можно только внутри цикла", line=line)
 
         if self.debug:
             elapsed = time.time() - start
@@ -188,21 +198,29 @@ class Interpreter:
 
     def exec_Print(self, node, scope):
         parts = []
-        skip_print = False
+        printed_itself = False
         for a in node.args:
             v = self.eval_expr(a, scope)
-            # Если это вызов функции, которая сама что-то напечатала (цвет.радуга и т.п.)
-            # и вернула None/пустую строку — не дублируем вывод
-            if v is None:
-                skip_print = True
+            # Вызовы вида цвет.радуга / богатый.печать печатают сами себя
+            # и возвращают None — не дублируем вывод и не теряем остальные
+            # аргументы (в т.ч. печать ничего → "ничего")
+            if v is None and self._is_self_printing(a):
+                printed_itself = True
                 continue
             parts.append(self._stringify(v))
 
-        if skip_print and not parts and not node.fg and not node.bg and not node.styles:
+        if printed_itself and not parts:
             return
 
         text = " ".join(parts) if parts else ""
         cprint(text, fg=node.fg, bg=node.bg, styles=node.styles)
+
+    def _is_self_printing(self, node):
+        """Вызов функции, которая печатает сама себя (цвет.радуга и т.п.)."""
+        return (isinstance(node, Call)
+                and isinstance(node.func, Attr)
+                and isinstance(node.func.obj, Name)
+                and node.func.obj.name.lower() in ("цвет", "color", "богатый", "rich"))
 
     def exec_If(self, node, scope):
         if self._truthy(self.eval_expr(node.cond, scope)):
@@ -285,11 +303,7 @@ class Interpreter:
                 line=node.line,
                 hint="Доступные: рандом, математика, время, файл, текст, сеть, система, криптография, богатый, вопрос"
             )
-        # Регистрируем все имена из модуля в глобальной области
-        for ru_name, en_name in mod.get("names", []):
-            # Создаём "неймспейс" объект
-            pass
-        # Регистрируем как объект
+        # Регистрируем модуль как объект с его функциями
         scope.set(node.name, mod["functions"], declare=True)
         # Также регистрируем алиасы имени модуля
         for alias in mod.get("aliases", []):
@@ -298,6 +312,10 @@ class Interpreter:
     def exec_Try(self, node, scope):
         try:
             self._exec_block(node.body, Scope(scope))
+        except (ReturnSignal, BreakSignal, ContinueSignal):
+            # Сигналы управления ПРОХОДЯТ сквозь try — иначе return/break
+            # внутри try молча теряются, а catch срабатывает на пустом месте
+            raise
         except BError as e:
             if node.catch_body:
                 cs = Scope(scope)
@@ -403,24 +421,28 @@ class Interpreter:
 
     def eval_Attr(self, n, s):
         obj = self.eval_expr(n.obj, s)
+        return self._attr_value(obj, n.attr, n.line)
+
+    def _attr_value(self, obj, attr, line):
+        """Значение атрибута: поле, ключ словаря или метод строки/списка.
+
+        Методы строк/списков возвращают ЗНАЧЕНИЕ (с.верх → "ВЕРХ",
+        л.сортировать → отсортированный список), а не функцию."""
         if isinstance(obj, dict):
-            if n.attr in obj:
-                return obj[n.attr]
-            raise BNameError(f"Нет атрибута '{n.attr}'", line=n.line)
+            if attr in obj:
+                return obj[attr]
+            raise BNameError(f"Нет атрибута '{attr}'", line=line)
         if isinstance(obj, BInstance):
-            if n.attr in obj.fields:
-                return obj.fields[n.attr]
-            if n.attr in obj.cls.methods:
-                return ("method", obj, obj.cls.methods[n.attr])
-            raise BNameError(f"Нет атрибута '{n.attr}' у {obj.cls.name}", line=n.line)
-        # Строковые методы
+            if attr in obj.fields:
+                return obj.fields[attr]
+            if attr in obj.cls.methods:
+                return ("method", obj, obj.cls.methods[attr])
+            raise BNameError(f"Нет атрибута '{attr}' у {obj.cls.name}", line=line)
         if isinstance(obj, str):
-            m = _str_method(obj, n.attr)
-            if m is not None: return m
+            return _str_method(obj, attr, (), line)
         if isinstance(obj, list):
-            m = _list_method(obj, n.attr)
-            if m is not None: return m
-        raise BNameError(f"Нет атрибута '{n.attr}'", line=n.line)
+            return _list_method(obj, attr, (), line)
+        raise BNameError(f"Нет атрибута '{attr}'", line=line)
 
     def eval_Index(self, n, s):
         obj = self.eval_expr(n.obj, s)
@@ -431,7 +453,18 @@ class Interpreter:
             raise BRuntimeError(f"Ошибка индексации: {e}", line=n.line)
 
     def eval_Call(self, n, s):
-        func = self.eval_expr(n.func, s)
+        if isinstance(n.func, Attr):
+            # Вычисляем объект один раз (важно для вызовов вида ф().метод())
+            obj = self.eval_expr(n.func.obj, s)
+            if isinstance(obj, str):
+                args = [self.eval_expr(a, s) for a in n.args]
+                return _str_method(obj, n.func.attr, args, n.line)
+            if isinstance(obj, list):
+                args = [self.eval_expr(a, s) for a in n.args]
+                return _list_method(obj, n.func.attr, args, n.line)
+            func = self._attr_value(obj, n.func.attr, n.line)
+        else:
+            func = self.eval_expr(n.func, s)
         args = [self.eval_expr(a, s) for a in n.args]
         return self._call(func, args, n.line)
 
@@ -440,7 +473,12 @@ class Interpreter:
         try:
             raw = input(str(prompt))
         except EOFError:
-            raw = ""                       # Ctrl+D — пустая строка
+            # Раньше здесь была пустая строка — из-за этого программа
+            # с `ввод ... или 0` зацикливалась навсегда при нехватке данных
+            raise BRuntimeError(
+                "Ввод прерван: данных больше нет (EOF)", line=n.line,
+                hint="Программа ждёт ввод, а поток данных закончился"
+            )
         # KeyboardInterrupt НЕ ловим — пусть летит наверх
         if not raw.strip() and n.default is not None:
             return self.eval_expr(n.default, s)
@@ -485,11 +523,34 @@ class Interpreter:
                 return r.value
             return None
         if callable(func):
-            # Python-функция (из stdlib или встроенная)
+            # Python-функция (из stdlib или встроенная).
+            # Оборачиваем ошибки в BRuntimeError, чтобы пользователь видел
+            # понятное сообщение, а не «внутреннюю ошибку» с traceback.
             try:
                 return func(args)
+            except BError:
+                raise
             except TypeError:
-                return func(*args)
+                # На случай функций, принимающих аргументы отдельно
+                try:
+                    return func(*args)
+                except BError:
+                    raise
+                except Exception as e:
+                    raise BRuntimeError(
+                        f"Ошибка вызова: {e}", line=line,
+                        hint="Проверь аргументы — возможно, их не хватает"
+                    )
+            except IndexError:
+                raise BRuntimeError(
+                    "Не хватает аргументов", line=line,
+                    hint="Проверь, все ли аргументы переданы"
+                )
+            except Exception as e:
+                raise BRuntimeError(
+                    f"Ошибка вызова: {e}", line=line,
+                    hint="Проверь аргументы вызова"
+                )
         if isinstance(func, dict):
             raise BRuntimeError(
                 "Пытаешься вызвать модуль как функцию. Используй модуль.функция",
@@ -565,7 +626,7 @@ class Interpreter:
                 filtered_tokens = [t for t in tokens if t.type not in (TokType.INDENT, TokType.NEWLINE)]
 
                 p = Parser(filtered_tokens)
-                node = p.parse_bare_call(p.parse_expr())
+                node = p.parse_expr()
                 return self._stringify(self.eval_expr(node, scope))
             except Exception as e:
                 if self.debug:
@@ -575,26 +636,59 @@ class Interpreter:
 
 
 # ===== Методы строк/списков =====
-def _str_method(s, name):
+def _str_method(s, name, args, line=None):
+    """Метод строки. Возвращает значение (с.верх → "ВЕРХ"),
+    аргументы передаются при вызове: с.разбить(", ")."""
     name = name.lower()
-    if name in ("длина", "len"): return len(s)
-    if name in ("верх", "upper"): return lambda args: s.upper()
-    if name in ("низ", "lower"): return lambda args: s.lower()
-    if name in ("обрезать", "trim", "strip"): return lambda args: s.strip()
-    if name in ("разбить", "split"): return lambda args: s.split(args[0] if args else None)
-    if name in ("заменить", "replace"): return lambda args: s.replace(args[0], args[1])
-    return None
+    if name in ("длина", "len"):
+        return len(s)
+    if name in ("верх", "upper"):
+        return s.upper()
+    if name in ("низ", "lower"):
+        return s.lower()
+    if name in ("обрезать", "trim", "strip"):
+        return s.strip()
+    if name in ("разбить", "split"):
+        return s.split(args[0] if args else None)
+    if name in ("заменить", "replace"):
+        if len(args) < 2:
+            raise BRuntimeError(
+                "Методу 'заменить' нужно 2 аргумента", line=line,
+                hint='Используй: с.заменить("старое", "новое")'
+            )
+        return s.replace(args[0], args[1])
+    if name in ("найти", "find"):
+        if not args:
+            raise BRuntimeError(
+                "Методу 'найти' нужен 1 аргумент", line=line,
+                hint='Используй: с.найти "подстрока"'
+            )
+        return s.find(args[0])
+    raise BNameError(f"Нет метода '{name}' у строки", line=line)
 
-def _list_method(lst, name):
+def _list_method(lst, name, args, line=None):
+    """Метод списка. Возвращает значение; добавить/сортировать меняют список."""
     name = name.lower()
-    if name in ("длина", "len"): return len(lst)
+    if name in ("длина", "len"):
+        return len(lst)
     if name in ("добавить", "push", "append"):
-        def _push(args):
-            for a in args: lst.append(a)
-            return lst
-        return _push
+        for a in args:
+            lst.append(a)
+        return lst
     if name in ("убрать", "pop"):
-        return lambda args: lst.pop(args[0] if args else -1)
+        try:
+            return lst.pop(int(args[0])) if args else lst.pop()
+        except IndexError:
+            raise BRuntimeError("Список пуст — убирать нечего", line=line)
+        except (TypeError, ValueError):
+            raise BRuntimeError(f"Индекс должен быть числом: {args[0]!r}", line=line)
     if name in ("сортировать", "sort"):
-        return lambda args: sorted(lst)
-    return None
+        try:
+            lst.sort()
+        except TypeError:
+            raise BRuntimeError(
+                "Нельзя отсортировать список с разными типами", line=line,
+                hint="Приведи элементы к одному типу"
+            )
+        return lst
+    raise BNameError(f"Нет метода '{name}' у списка", line=line)
