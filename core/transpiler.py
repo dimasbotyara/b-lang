@@ -15,6 +15,31 @@ class TranspileError(BError):
     pass
 
 
+def _find_interp_end(s, start):
+    """Индекс закрывающей '}' для '{' в позиции start (вложенность + строки)."""
+    depth = 0
+    quote = None
+    i = start
+    while i < len(s):
+        ch = s[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
 # ===== Таблицы имён =====
 
 # Модули b → Python импорты.
@@ -33,6 +58,20 @@ MODULE_IMPORTS = {
     "вопрос": None, "ask": None,         # helper с fallback без questionary
 }
 
+# Русский/английский партнёры модулей: импорт одного даёт доступ к другому
+MODULE_PARTNER = {
+    "рандом": "random", "random": "рандом",
+    "математика": "math", "math": "математика",
+    "время": "time", "time": "время",
+    "файл": "file", "file": "файл",
+    "текст": "text", "text": "текст",
+    "сеть": "net", "net": "сеть",
+    "система": "sys", "sys": "система",
+    "криптография": "crypto", "crypto": "криптография",
+    "богатый": "rich", "rich": "богатый",
+    "вопрос": "ask", "ask": "вопрос",
+}
+
 # Маппинг функций модулей на Python-эквиваленты
 # {модуль_b: {функция_b: (python_код, нужные_импорты)}}
 MODULE_FUNC_MAP = {
@@ -41,10 +80,10 @@ MODULE_FUNC_MAP = {
         "number":     ("random.randint({0}, {1})", ["random"]),
         "дробь":      ("random.random()", ["random"]),
         "float":      ("random.random()", ["random"]),
-        "выбор":      ("__b_choice({0}, {1})", ["random"]),
-        "choice":     ("__b_choice({0}, {1})", ["random"]),
-        "перемешать": ("__b_shuffle({0})", ["random"]),
-        "shuffle":    ("__b_shuffle({0})", ["random"]),
+        "выбор":      ("_b_choice({0}, {1})", ["random"]),
+        "choice":     ("_b_choice({0}, {1})", ["random"]),
+        "перемешать": ("_b_shuffle({0})", ["random"]),
+        "shuffle":    ("_b_shuffle({0})", ["random"]),
         "образец":    ("random.sample({0}, {1})", ["random"]),
         "sample":     ("random.sample({0}, {1})", ["random"]),
         "монетка":    ("random.choice([0, 1])", ["random"]),
@@ -57,8 +96,8 @@ MODULE_FUNC_MAP = {
     "random": {  # алиас
         "number":  ("random.randint({0}, {1})", ["random"]),
         "float":   ("random.random()", ["random"]),
-        "choice":  ("__b_choice({0}, {1})", ["random"]),
-        "shuffle": ("__b_shuffle({0})", ["random"]),
+        "choice":  ("_b_choice({0}, {1})", ["random"]),
+        "shuffle": ("_b_shuffle({0})", ["random"]),
         "sample":  ("random.sample({0}, {1})", ["random"]),
         "coin":    ("random.choice([0, 1])", ["random"]),
         "dice":    ("random.randint(1, 6)", ["random"]),
@@ -81,8 +120,8 @@ MODULE_FUNC_MAP = {
         "log":        ("math.log({0})", ["math"]),
         "логарифм10": ("math.log10({0})", ["math"]),
         "log10":      ("math.log10({0})", ["math"]),
-        "округлить":  ("__b_round({0}, {1})", []),
-        "round":      ("__b_round({0}, {1})", []),
+        "округлить":  ("_b_round({0}, {1})", []),
+        "round":      ("_b_round({0}, {1})", []),
         "вниз":       ("math.floor({0})", ["math"]),
         "floor":      ("math.floor({0})", ["math"]),
         "вверх":      ("math.ceil({0})", ["math"]),
@@ -100,7 +139,7 @@ MODULE_FUNC_MAP = {
         "tan":   ("math.tan({0})", ["math"]),
         "log":   ("math.log({0})", ["math"]),
         "log10": ("math.log10({0})", ["math"]),
-        "round": ("__b_round({0}, {1})", []),
+        "round": ("_b_round({0}, {1})", []),
         "floor": ("math.floor({0})", ["math"]),
         "ceil":  ("math.ceil({0})", ["math"]),
         "pi":    ("math.pi", ["math"]),
@@ -139,25 +178,25 @@ MODULE_FUNC_MAP = {
         "second": ("datetime.datetime.now().second", ["datetime"]),
     },
     "файл": {
-        "читать":   ("__b_file_read({0})", []),
-        "read":     ("__b_file_read({0})", []),
-        "писать":   ("__b_file_write({0}, {1})", []),
-        "write":    ("__b_file_write({0}, {1})", []),
-        "добавить": ("__b_file_append({0}, {1})", []),
-        "append":   ("__b_file_append({0}, {1})", []),
+        "читать":   ("_b_file_read({0})", []),
+        "read":     ("_b_file_read({0})", []),
+        "писать":   ("_b_file_write({0}, {1})", []),
+        "write":    ("_b_file_write({0}, {1})", []),
+        "добавить": ("_b_file_append({0}, {1})", []),
+        "append":   ("_b_file_append({0}, {1})", []),
         "есть":     ("os.path.exists({0})", ["os"]),
         "exists":   ("os.path.exists({0})", ["os"]),
-        "удалить":  ("os.remove({0})", ["os"]),
-        "delete":   ("os.remove({0})", ["os"]),
+        "удалить":  ("_b_file_delete({0})", []),
+        "delete":   ("_b_file_delete({0})", []),
         "список":   ("os.listdir({0})", ["os"]),
         "list":     ("os.listdir({0})", ["os"]),
     },
     "file": {
-        "read":   ("__b_file_read({0})", []),
-        "write":  ("__b_file_write({0}, {1})", []),
-        "append": ("__b_file_append({0}, {1})", []),
+        "read":   ("_b_file_read({0})", []),
+        "write":  ("_b_file_write({0}, {1})", []),
+        "append": ("_b_file_append({0}, {1})", []),
         "exists": ("os.path.exists({0})", ["os"]),
-        "delete": ("os.remove({0})", ["os"]),
+        "delete": ("_b_file_delete({0})", []),
         "list":   ("os.listdir({0})", ["os"]),
     },
     "текст": {
@@ -191,16 +230,16 @@ MODULE_FUNC_MAP = {
         "join":    ("{1}.join(str(x) for x in {0})", []),
     },
     "сеть": {
-        "запрос":  ("__b_request({0})", []),
-        "request": ("__b_request({0})", []),
-        "get":     ("__b_request({0})", []),
-        "скачать": ("__b_download({0}, {1})", []),
-        "download":("__b_download({0}, {1})", []),
+        "запрос":  ("_b_request({0})", []),
+        "request": ("_b_request({0})", []),
+        "get":     ("_b_request({0})", []),
+        "скачать": ("_b_download({0}, {1})", []),
+        "download":("_b_download({0}, {1})", []),
         "ip":      ("socket.gethostbyname(socket.gethostname())", ["socket"]),
     },
     "net": {
-        "request": ("__b_request({0})", []),
-        "download":("__b_download({0}, {1})", []),
+        "request": ("_b_request({0})", []),
+        "download":("_b_download({0}, {1})", []),
         "ip":      ("socket.gethostbyname(socket.gethostname())", ["socket"]),
     },
     "система": {
@@ -229,24 +268,24 @@ MODULE_FUNC_MAP = {
         "sha512": ("hashlib.sha512(str({0}).encode()).hexdigest()", ["hashlib"]),
         "blake2": ("hashlib.blake2b(str({0}).encode()).hexdigest()", ["hashlib"]),
         "sha3":   ("hashlib.sha3_256(str({0}).encode()).hexdigest()", ["hashlib"]),
-        "токен":  ("__b_token_hex({0})", []),
-        "token":  ("__b_token_hex({0})", []),
-        "соль":   ("__b_salt_hex({0})", []),
-        "salt":   ("__b_salt_hex({0})", []),
-        "ключ":   ("__b_key_hex({0})", []),
-        "key":    ("__b_key_hex({0})", []),
-        "пароль":  ("__b_password({0})", []),
-        "password":("__b_password({0})", []),
-        "хеш_файла":   ("__b_file_hash({0})", []),
-        "file_hash":   ("__b_file_hash({0})", []),
+        "токен":  ("_b_token_hex({0})", []),
+        "token":  ("_b_token_hex({0})", []),
+        "соль":   ("_b_salt_hex({0})", []),
+        "salt":   ("_b_salt_hex({0})", []),
+        "ключ":   ("_b_key_hex({0})", []),
+        "key":    ("_b_key_hex({0})", []),
+        "пароль":  ("_b_password({0})", []),
+        "password":("_b_password({0})", []),
+        "хеш_файла":   ("_b_file_hash({0})", []),
+        "file_hash":   ("_b_file_hash({0})", []),
         "хеш_проверить":("(hashlib.sha256(str({0}).encode()).hexdigest() == {1})", ["hashlib"]),
         "verify":      ("(hashlib.sha256(str({0}).encode()).hexdigest() == {1})", ["hashlib"]),
-        "aes_ключ":    ("__b_aes_key({0})", []),
-        "aes_key":     ("__b_aes_key({0})", []),
-        "aes_шифр":    ("__b_aes_encrypt({0}, {1})", []),
-        "aes_encrypt": ("__b_aes_encrypt({0}, {1})", []),
-        "aes_расшифр": ("__b_aes_decrypt({0}, {1})", []),
-        "aes_decrypt": ("__b_aes_decrypt({0}, {1})", []),
+        "aes_ключ":    ("_b_aes_key({0})", []),
+        "aes_key":     ("_b_aes_key({0})", []),
+        "aes_шифр":    ("_b_aes_encrypt({0}, {1})", []),
+        "aes_encrypt": ("_b_aes_encrypt({0}, {1})", []),
+        "aes_расшифр": ("_b_aes_decrypt({0}, {1})", []),
+        "aes_decrypt": ("_b_aes_decrypt({0}, {1})", []),
         "uuid":   ("str(uuid.uuid4())", ["uuid"]),
         "base64": ("base64.b64encode(str({0}).encode()).decode()", ["base64"]),
         "base64_декод":  ("base64.b64decode({0}).decode()", ["base64"]),
@@ -264,21 +303,21 @@ MODULE_FUNC_MAP = {
         "sha512": ("hashlib.sha512(str({0}).encode()).hexdigest()", ["hashlib"]),
         "blake2": ("hashlib.blake2b(str({0}).encode()).hexdigest()", ["hashlib"]),
         "sha3":   ("hashlib.sha3_256(str({0}).encode()).hexdigest()", ["hashlib"]),
-        "token":  ("__b_token_hex({0})", []),
-        "salt":   ("__b_salt_hex({0})", []),
-        "key":    ("__b_key_hex({0})", []),
-        "пароль":  ("__b_password({0})", []),
-        "password":("__b_password({0})", []),
-        "хеш_файла":   ("__b_file_hash({0})", []),
-        "file_hash":   ("__b_file_hash({0})", []),
+        "token":  ("_b_token_hex({0})", []),
+        "salt":   ("_b_salt_hex({0})", []),
+        "key":    ("_b_key_hex({0})", []),
+        "пароль":  ("_b_password({0})", []),
+        "password":("_b_password({0})", []),
+        "хеш_файла":   ("_b_file_hash({0})", []),
+        "file_hash":   ("_b_file_hash({0})", []),
         "хеш_проверить":("(hashlib.sha256(str({0}).encode()).hexdigest() == {1})", ["hashlib"]),
         "verify":      ("(hashlib.sha256(str({0}).encode()).hexdigest() == {1})", ["hashlib"]),
-        "aes_ключ":    ("__b_aes_key({0})", []),
-        "aes_key":     ("__b_aes_key({0})", []),
-        "aes_шифр":    ("__b_aes_encrypt({0}, {1})", []),
-        "aes_encrypt": ("__b_aes_encrypt({0}, {1})", []),
-        "aes_расшифр": ("__b_aes_decrypt({0}, {1})", []),
-        "aes_decrypt": ("__b_aes_decrypt({0}, {1})", []),
+        "aes_ключ":    ("_b_aes_key({0})", []),
+        "aes_key":     ("_b_aes_key({0})", []),
+        "aes_шифр":    ("_b_aes_encrypt({0}, {1})", []),
+        "aes_encrypt": ("_b_aes_encrypt({0}, {1})", []),
+        "aes_расшифр": ("_b_aes_decrypt({0}, {1})", []),
+        "aes_decrypt": ("_b_aes_decrypt({0}, {1})", []),
         "uuid":   ("str(uuid.uuid4())", ["uuid"]),
         "base64": ("base64.b64encode(str({0}).encode()).decode()", ["base64"]),
         "base64_декод":  ("base64.b64decode({0}).decode()", ["base64"]),
@@ -291,69 +330,69 @@ MODULE_FUNC_MAP = {
     },
     # Модуль богатый/rich — печать и красивый вывод (helper с fallback)
     "богатый": {
-        "печать":  ("__b_rich_print({0}, {1})", []),
-        "print":   ("__b_rich_print({0}, {1})", []),
-        "панель":  ("__b_rich_panel({0}, {1})", []),
-        "panel":   ("__b_rich_panel({0}, {1})", []),
-        "правило": ("__b_rich_rule({0})", []),
-        "rule":    ("__b_rich_rule({0})", []),
-        "дерево":  ("__b_rich_tree({0})", []),
-        "tree":    ("__b_rich_tree({0})", []),
-        "код":     ("__b_rich_code({0}, {1})", []),
-        "code":    ("__b_rich_code({0}, {1})", []),
+        "печать":  ("_b_rich_print({0}, {1})", []),
+        "print":   ("_b_rich_print({0}, {1})", []),
+        "панель":  ("_b_rich_panel({0}, {1})", []),
+        "panel":   ("_b_rich_panel({0}, {1})", []),
+        "правило": ("_b_rich_rule({0})", []),
+        "rule":    ("_b_rich_rule({0})", []),
+        "дерево":  ("_b_rich_tree({0})", []),
+        "tree":    ("_b_rich_tree({0})", []),
+        "код":     ("_b_rich_code({0}, {1})", []),
+        "code":    ("_b_rich_code({0}, {1})", []),
     },
     "rich": {
-        "print":  ("__b_rich_print({0}, {1})", []),
-        "panel":  ("__b_rich_panel({0}, {1})", []),
-        "rule":   ("__b_rich_rule({0})", []),
-        "tree":   ("__b_rich_tree({0})", []),
-        "code":   ("__b_rich_code({0}, {1})", []),
+        "print":  ("_b_rich_print({0}, {1})", []),
+        "panel":  ("_b_rich_panel({0}, {1})", []),
+        "rule":   ("_b_rich_rule({0})", []),
+        "tree":   ("_b_rich_tree({0})", []),
+        "code":   ("_b_rich_code({0}, {1})", []),
     },
     # Модуль вопрос/ask — интерактивный ввод (helper с fallback)
     "вопрос": {
-        "текст":        ("__b_ask_text({0})", []),
-        "text":         ("__b_ask_text({0})", []),
-        "пароль":       ("__b_ask_password({0})", []),
-        "password":     ("__b_ask_password({0})", []),
-        "подтвердить":  ("__b_ask_confirm({0})", []),
-        "confirm":      ("__b_ask_confirm({0})", []),
-        "выбор":        ("__b_ask_select({0}, {1})", []),
-        "select":       ("__b_ask_select({0}, {1})", []),
-        "галочки":      ("__b_ask_checkbox({0}, {1})", []),
-        "checkbox":     ("__b_ask_checkbox({0}, {1})", []),
-        "путь":         ("__b_ask_path({0})", []),
-        "path":         ("__b_ask_path({0})", []),
+        "текст":        ("_b_ask_text({0})", []),
+        "text":         ("_b_ask_text({0})", []),
+        "пароль":       ("_b_ask_password({0})", []),
+        "password":     ("_b_ask_password({0})", []),
+        "подтвердить":  ("_b_ask_confirm({0})", []),
+        "confirm":      ("_b_ask_confirm({0})", []),
+        "выбор":        ("_b_ask_select({0}, {1})", []),
+        "select":       ("_b_ask_select({0}, {1})", []),
+        "галочки":      ("_b_ask_checkbox({0}, {1})", []),
+        "checkbox":     ("_b_ask_checkbox({0}, {1})", []),
+        "путь":         ("_b_ask_path({0})", []),
+        "path":         ("_b_ask_path({0})", []),
     },
     "ask": {
-        "text":     ("__b_ask_text({0})", []),
-        "password": ("__b_ask_password({0})", []),
-        "confirm":  ("__b_ask_confirm({0})", []),
-        "select":   ("__b_ask_select({0}, {1})", []),
-        "checkbox": ("__b_ask_checkbox({0}, {1})", []),
-        "path":     ("__b_ask_path({0})", []),
+        "text":     ("_b_ask_text({0})", []),
+        "password": ("_b_ask_password({0})", []),
+        "confirm":  ("_b_ask_confirm({0})", []),
+        "select":   ("_b_ask_select({0}, {1})", []),
+        "checkbox": ("_b_ask_checkbox({0}, {1})", []),
+        "path":     ("_b_ask_path({0})", []),
     },
 }
 
 # Специальные "модули" объекты (например, цвет)
 SPECIAL_OBJECTS = {
     "цвет": {
-        "радуга":   ("__b_rainbow({0})", []),
-        "rainbow":  ("__b_rainbow({0})", []),
-        "огонь":    ("__b_fire({0})", []),
-        "fire":     ("__b_fire({0})", []),
-        "градиент": ("__b_gradient({0}, {1}, {2})", []),
-        "gradient": ("__b_gradient({0}, {1}, {2})", []),
-        "микс":     ("__b_mix({0}, {1})", []),
-        "mix":      ("__b_mix({0}, {1})", []),
-        "палитра":  ("__b_show_palette()", []),
-        "palette":  ("__b_show_palette()", []),
+        "радуга":   ("_b_rainbow({0})", []),
+        "rainbow":  ("_b_rainbow({0})", []),
+        "огонь":    ("_b_fire({0})", []),
+        "fire":     ("_b_fire({0})", []),
+        "градиент": ("_b_gradient({0}, {1}, {2})", []),
+        "gradient": ("_b_gradient({0}, {1}, {2})", []),
+        "микс":     ("_b_mix({0}, {1})", []),
+        "mix":      ("_b_mix({0}, {1})", []),
+        "палитра":  ("_b_show_palette()", []),
+        "palette":  ("_b_show_palette()", []),
     },
     "color": {
-        "rainbow":  ("__b_rainbow({0})", []),
-        "fire":     ("__b_fire({0})", []),
-        "gradient": ("__b_gradient({0}, {1}, {2})", []),
-        "mix":      ("__b_mix({0}, {1})", []),
-        "palette":  ("__b_show_palette()", []),
+        "rainbow":  ("_b_rainbow({0})", []),
+        "fire":     ("_b_fire({0})", []),
+        "gradient": ("_b_gradient({0}, {1}, {2})", []),
+        "mix":      ("_b_mix({0}, {1})", []),
+        "palette":  ("_b_show_palette()", []),
     },
 }
 
@@ -373,8 +412,8 @@ STRING_METHODS = {
 
 LIST_METHODS = {
     "длина": "(len({obj}))", "len": "(len({obj}))",
-    "добавить": "(__b_push({obj}, {args}))", "push": "(__b_push({obj}, {args}))",
-    "append": "(__b_push({obj}, {args}))",
+    "добавить": "(_b_push({obj}, {args}))", "push": "(_b_push({obj}, {args}))",
+    "append": "(_b_push({obj}, {args}))",
     "убрать": "({obj}.pop({args}))", "pop": "({obj}.pop({args}))",
     "сортировать": "({obj}.sort() or {obj})", "sort": "({obj}.sort() or {obj})",
 }
@@ -395,6 +434,8 @@ class Transpiler:
         self.known_classes = set()     # все классы программы (для прескана)
         self.in_function = False
         self.in_class = False
+        self.global_names = set()      # имена верхнего уровня (для global)
+        self._scope_stack = []         # declared-наборы охватывающих функций (для nonlocal)
         self.loop_depth = 0            # глубина циклов (для проверки прервать/продолжить)
         self.func_depth = 0            # глубина функций (для проверки вернуть)
         self.use_rich = False          # использовать rich для цветной печати
@@ -516,6 +557,9 @@ class Transpiler:
                 lname = node.name.lower()
                 if lname in MODULE_IMPORTS:
                     self.module_aliases[lname] = lname
+                    partner = MODULE_PARTNER.get(lname)
+                    if partner:
+                        self.module_aliases[partner] = partner
                     py_mod = MODULE_IMPORTS.get(lname)
                     if py_mod:
                         self.imports.add(py_mod)
@@ -531,8 +575,104 @@ class Transpiler:
                 elif hasattr(v, "__dict__"):
                     stack.append(v)
 
+    def _walk_pruned(self, roots):
+        """Обход AST без спуска в тела функций/классов (кроме самих имён)."""
+        names = set()
+        stack = list(roots)
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (list, tuple)):
+                stack.extend(node)
+                continue
+            if not hasattr(node, "__dict__"):
+                continue
+            if isinstance(node, (FunctionDef, ClassDef)):
+                names.add(node.name)
+                continue
+            if isinstance(node, Let):
+                names.add(node.name)
+            elif isinstance(node, Assign) and isinstance(node.target, Name):
+                names.add(node.target.name)
+            elif isinstance(node, For):
+                names.add(node.var)
+            elif isinstance(node, Import):
+                names.add(node.name)
+            elif isinstance(node, Try) and node.catch_var:
+                names.add(node.catch_var)
+            for v in vars(node).values():
+                if isinstance(v, (list, tuple)):
+                    stack.extend(v)
+                elif hasattr(v, "__dict__"):
+                    stack.append(v)
+        return names
+
+    def _collect_global_names(self, program):
+        """Имена, объявляемые на верхнем уровне (не внутри функций)."""
+        return self._walk_pruned(program.body)
+
+    def _function_declared(self, body, params):
+        """declared: параметры + пусть/for/импорт/поймать этой функции;
+        pure: имена, только присваиваемые (без объявления)."""
+        declared = {pname for pname, _ in params}
+        pure = set()
+        stack = list(body)
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (list, tuple)):
+                stack.extend(node)
+                continue
+            if not hasattr(node, "__dict__"):
+                continue
+            if isinstance(node, (FunctionDef, ClassDef)):
+                declared.add(node.name)
+                continue
+            if isinstance(node, Let):
+                declared.add(node.name)
+            elif isinstance(node, Assign) and isinstance(node.target, Name):
+                pure.add(node.target.name)
+            elif isinstance(node, For):
+                declared.add(node.var)
+            elif isinstance(node, Import):
+                declared.add(node.name)
+            elif isinstance(node, Try) and node.catch_var:
+                declared.add(node.catch_var)
+            for v in vars(node).values():
+                if isinstance(v, (list, tuple)):
+                    stack.extend(v)
+                elif hasattr(v, "__dict__"):
+                    stack.append(v)
+        return declared, pure - declared
+
+    def _scope_declarations(self, body, params):
+        """global/nonlocal для присваиваний внешним переменным (как в интерпретаторе).
+
+        Возвращает (строки объявлений, declared-набор этой функции).
+        """
+        declared, pure = self._function_declared(body, params)
+        globals_ = set()
+        nonlocals = {}
+        for name in pure:
+            level = None
+            for idx in range(len(self._scope_stack) - 1, -1, -1):
+                if name in self._scope_stack[idx]:
+                    level = idx
+                    break
+            if level is not None:
+                nonlocals.setdefault(level, []).append(name)
+            elif name in self.global_names:
+                globals_.add(name)
+        lines = []
+        if globals_:
+            joined = ", ".join(self._py_name(n) for n in sorted(globals_))
+            lines.append(self.indent() + f"global {joined}")
+        for level in sorted(nonlocals):
+            joined = ", ".join(self._py_name(n) for n in sorted(nonlocals[level]))
+            lines.append(self.indent() + f"nonlocal {joined}")
+        return lines, declared
+
     def transpile(self, program):
         self._prescan(program)
+        self.global_names = self._collect_global_names(program)
         # Сначала собираем тело
         body_lines = []
         for stmt in program.body:
@@ -583,38 +723,39 @@ class Transpiler:
         """Генерирует встроенные helper-функции."""
         helpers = []
 
-        if "__b_print" in self.helpers_needed:
+        if "_b_print" in self.helpers_needed:
             helpers.append(HELPER_PRINT)
-        if "__b_input_to_num" in self.helpers_needed:
+        if "_b_input_to_num" in self.helpers_needed:
             helpers.append(HELPER_INPUT_NUM)
-        if "__b_coerce" in self.helpers_needed:
+        if "_b_coerce" in self.helpers_needed:
             helpers.append(HELPER_COERCE)
-        if "__b_file_read" in self.helpers_needed:
+        if any(h in self.helpers_needed for h in
+               ("_b_file_read", "_b_file_write", "_b_file_append", "_b_file_delete")):
             helpers.append(HELPER_FILE)
-        if "__b_shuffle" in self.helpers_needed or "__b_choice" in self.helpers_needed:
+        if "_b_shuffle" in self.helpers_needed or "_b_choice" in self.helpers_needed:
             helpers.append(HELPER_SHUFFLE)
-        if "__b_rainbow" in self.helpers_needed:
+        if "_b_rainbow" in self.helpers_needed:
             helpers.append(HELPER_COLOR_FUNCS)
-        if "__b_download" in self.helpers_needed or "__b_request" in self.helpers_needed:
+        if "_b_download" in self.helpers_needed or "_b_request" in self.helpers_needed:
             helpers.append(HELPER_DOWNLOAD)
-        if "__b_fstring" in self.helpers_needed:
+        if "_b_fstring" in self.helpers_needed:
             helpers.append(HELPER_FSTRING)
-        if "__b_warn" in self.helpers_needed or "__b_add" in self.helpers_needed:
+        if "_b_warn" in self.helpers_needed or "_b_add" in self.helpers_needed:
             helpers.append(HELPER_WARN)
-        if "__b_add" in self.helpers_needed:
+        if "_b_add" in self.helpers_needed:
             helpers.append(HELPER_ADD)
-        if "__b_round" in self.helpers_needed:
+        if "_b_round" in self.helpers_needed:
             helpers.append(HELPER_MATH)
-        if "__b_str" in self.helpers_needed:
+        if "_b_str" in self.helpers_needed or "_b_str_safe" in self.helpers_needed:
             helpers.append(HELPER_STR)
-        if "__b_push" in self.helpers_needed:
+        if "_b_push" in self.helpers_needed:
             helpers.append(HELPER_PUSH)
-        if any(h.startswith("__b_rich_") for h in self.helpers_needed):
+        if any(h.startswith("_b_rich_") for h in self.helpers_needed):
             helpers.append(HELPER_RICH)
-        if any(h.startswith("__b_ask_") for h in self.helpers_needed):
+        if any(h.startswith("_b_ask_") for h in self.helpers_needed):
             helpers.append(HELPER_ASK)
-        if any(h.startswith(("__b_password", "__b_file_hash", "__b_aes_",
-                              "__b_token", "__b_salt", "__b_key"))
+        if any(h.startswith(("_b_password", "_b_file_hash", "_b_aes_",
+                              "_b_token", "_b_salt", "_b_key"))
                for h in self.helpers_needed):
             helpers.append(HELPER_CRYPTO)
 
@@ -641,8 +782,8 @@ class Transpiler:
 
         # Приведение типа при объявлении
         if node.type and node.type != "any":
-            self.helpers_needed.add("__b_coerce")
-            value = f"__b_coerce({value}, {self._escape_str(node.type)})"
+            self.helpers_needed.add("_b_coerce")
+            value = f"_b_coerce({value}, {self._escape_str(node.type)}, {node.line})"
 
         # Запомним класс/тип переменной для выбора методов и атрибутов
         if isinstance(node.value, Call) and isinstance(node.value.func, Name) \
@@ -665,8 +806,8 @@ class Transpiler:
         if isinstance(node.target, Name):
             t = self.var_types.get(node.target.name)
             if t and t != "any":
-                self.helpers_needed.add("__b_coerce")
-                value = f"__b_coerce({value}, {self._escape_str(t)})"
+                self.helpers_needed.add("_b_coerce")
+                value = f"_b_coerce({value}, {self._escape_str(t)}, {node.line})"
             # Обновим сведения о классе/типе после присваивания
             nm = node.target.name
             if isinstance(node.value, Call) and isinstance(node.value.func, Name) \
@@ -702,10 +843,10 @@ class Transpiler:
 
         - цвет.радуга / богатый.печать печатают сами себя — их оставляем
           отдельными statements, не оборачивая в print (как интерпретатор);
-        - остальные аргументы приводим через __b_str, чтобы bool/None
+        - остальные аргументы приводим через _b_str, чтобы bool/None
           печатались как 'истина'/'ничего', а не True/None."""
         self_stmts = []
-        normal = []  # (python-код, оборачивать ли в __b_str)
+        normal = []  # (python-код, оборачивать ли в _b_str)
         for a in node.args:
             e = self.gen_expr(a)
             if self._is_self_printing(a):
@@ -720,11 +861,11 @@ class Transpiler:
 
         if normal:
             if any(w for _, w in normal):
-                self.helpers_needed.add("__b_str")
+                self.helpers_needed.add("_b_str")
                 if len(normal) == 1:
-                    joined = f"__b_str({normal[0][0]})"
+                    joined = f"_b_str({normal[0][0]})"
                 else:
-                    joined = "' '.join(__b_str(x) for x in [{', '.join(e for e, _ in normal)}])"
+                    joined = "' '.join(_b_str(x) for x in [{', '.join(e for e, _ in normal)}])"
             elif len(normal) == 1:
                 joined = normal[0][0]
             else:
@@ -732,21 +873,21 @@ class Transpiler:
 
             if has_style:
                 self.use_rich = True
-                self.helpers_needed.add("__b_print")
+                self.helpers_needed.add("_b_print")
                 fg = self._escape_str(node.fg) if node.fg else "None"
                 bg = self._escape_str(node.bg) if node.bg else "None"
                 styles = "[" + ", ".join(self._escape_str(s) for s in node.styles) + "]"
-                out.append(self.indent() + f"__b_print({joined}, fg={fg}, bg={bg}, styles={styles})")
+                out.append(self.indent() + f"_b_print({joined}, fg={fg}, bg={bg}, styles={styles})")
             else:
                 out.append(self.indent() + f"print({joined})")
         elif has_style and not self_stmts:
             # Печать пустой строки со стилем
             self.use_rich = True
-            self.helpers_needed.add("__b_print")
+            self.helpers_needed.add("_b_print")
             fg = self._escape_str(node.fg) if node.fg else "None"
             bg = self._escape_str(node.bg) if node.bg else "None"
             styles = "[" + ", ".join(self._escape_str(s) for s in node.styles) + "]"
-            out.append(self.indent() + f"__b_print('', fg={fg}, bg={bg}, styles={styles})")
+            out.append(self.indent() + f"_b_print('', fg={fg}, bg={bg}, styles={styles})")
 
         if not out:
             out = [self.indent() + "print()"]
@@ -834,9 +975,13 @@ class Transpiler:
         # Приведение типов параметров
         for pname, ptype in node.params:
             if ptype and ptype != "any":
-                self.helpers_needed.add("__b_coerce")
+                self.helpers_needed.add("_b_coerce")
                 py = self._py_name(pname)
-                lines.append(self.indent() + f"{py} = __b_coerce({py}, {self._escape_str(ptype)})")
+                lines.append(self.indent() + f"{py} = _b_coerce({py}, {self._escape_str(ptype)}, {node.line})")
+
+        # global/nonlocal для присваиваний внешним переменным
+        decl_lines, declared = self._scope_declarations(node.body, node.params)
+        lines.extend(decl_lines)
 
         was_in_fn = self.in_function
         self.in_function = True
@@ -848,6 +993,7 @@ class Transpiler:
         saved_loop = self.loop_depth
         self.loop_depth = 0
         self.func_depth += 1
+        self._scope_stack.append(declared)
 
         if not node.body:
             lines.append(self.indent() + "pass")
@@ -855,6 +1001,7 @@ class Transpiler:
             for s in node.body:
                 lines.extend(self.gen_stmt(s))
 
+        self._scope_stack.pop()
         self.func_depth -= 1
         self.loop_depth = saved_loop
         self.var_types = saved_types
@@ -886,6 +1033,17 @@ class Transpiler:
                     params.append(self._py_name(pname))
             lines.append(self.indent() + f"def __init__(self, {', '.join(params)}):")
             self.indent_level += 1
+            init_decl_lines, init_declared = ([], set())
+            if init_method:
+                init_decl_lines, init_declared = self._scope_declarations(init_method.body, init_method.params)
+            lines.extend(init_decl_lines)
+            # Приведение типов параметров конструктора (как у обычной функции)
+            if init_method:
+                for pname, ptype in init_method.params:
+                    if ptype and ptype != "any":
+                        self.helpers_needed.add("_b_coerce")
+                        py = self._py_name(pname)
+                        lines.append(self.indent() + f"{py} = _b_coerce({py}, {self._escape_str(ptype)}, {init_method.line})")
             # Поля
             for a in attrs:
                 val = self.gen_expr(a.value) if a.value else "None"
@@ -902,11 +1060,13 @@ class Transpiler:
                 saved_loop = self.loop_depth
                 self.loop_depth = 0
                 self.func_depth += 1
+                self._scope_stack.append(init_declared)
                 # Подменим "я"/"self" на self внутри
                 for s in init_method.body:
                     lines.extend(self._gen_method_body_stmt(s))
                 if not init_method.body:
                     lines.append(self.indent() + "pass")
+                self._scope_stack.pop()
                 self.func_depth -= 1
                 self.loop_depth = saved_loop
                 self.var_types = saved_types
@@ -922,6 +1082,8 @@ class Transpiler:
             params = ["self"] + [self._py_name(p) for p, _ in m.params]
             lines.append(self.indent() + f"def {mname}({', '.join(params)}):")
             self.indent_level += 1
+            decl_lines, declared = self._scope_declarations(m.body, m.params)
+            lines.extend(decl_lines)
             was = self.in_class
             self.in_class = True
             saved_types = dict(self.var_types)
@@ -930,11 +1092,19 @@ class Transpiler:
             saved_loop = self.loop_depth
             self.loop_depth = 0
             self.func_depth += 1
+            self._scope_stack.append(declared)
+            # Приведение типов параметров метода (как у обычной функции)
+            for pname, ptype in m.params:
+                if ptype and ptype != "any":
+                    self.helpers_needed.add("_b_coerce")
+                    py = self._py_name(pname)
+                    lines.append(self.indent() + f"{py} = _b_coerce({py}, {self._escape_str(ptype)}, {m.line})")
             if not m.body:
                 lines.append(self.indent() + "pass")
             else:
                 for s in m.body:
                     lines.extend(self._gen_method_body_stmt(s))
+            self._scope_stack.pop()
             self.func_depth -= 1
             self.loop_depth = saved_loop
             self.var_types = saved_types
@@ -971,6 +1141,9 @@ class Transpiler:
                      "сеть, система, криптография, богатый, вопрос"
             )
         self.module_aliases[lname] = lname
+        partner = MODULE_PARTNER.get(lname)
+        if partner:
+            self.module_aliases[partner] = partner
         # Автоматически подключаем Python-импорт
         py_mod = MODULE_IMPORTS.get(lname)
         if py_mod:
@@ -1030,9 +1203,9 @@ class Transpiler:
         return [self.indent() + f"raise Exception(str({v}))"]
 
     def gen_WarnNode(self, node):
-        self.helpers_needed.add("__b_warn")
+        self.helpers_needed.add("_b_warn")
         v = self.gen_expr(node.value)
-        return [self.indent() + f"__b_warn({v}, {node.line})"]
+        return [self.indent() + f"_b_warn({v}, {node.line})"]
 
     def gen_Pass(self, node):
         return [self.indent() + "pass"]
@@ -1062,26 +1235,65 @@ class Transpiler:
 
     def ge_Str(self, n):
         if n.has_interp:
-            # Парсим выражения внутри {выражение} b-языка и транслируем их в Python
-            import re
+            # Сканируем строку: {{ и }} — экранированные скобки, {выражение} —
+            # интерполяция с безопасным fallback (как в интерпретаторе:
+            # неудавшееся выражение остаётся в тексте как {выражение}).
+            # Собираем конкатенацией, а не f-строкой: в f-строке нельзя
+            # экранировать кавычки внутри {...} (Python < 3.12).
             s = n.value
-            def repl(m):
-                expr = m.group(1).strip()
-                try:
-                    tokens = tokenize(expr)
-                    filtered = [t for t in tokens if t.type not in (TokType.INDENT, TokType.NEWLINE)]
-                    p = Parser(filtered)
-                    expr_node = p.parse_expr()
-                    py_expr = self.gen_expr(expr_node)
-                    # __b_str — чтобы None/bool печатались как ничего/истина,
-                    # как в интерпретаторе
-                    self.helpers_needed.add("__b_str")
-                    return "{__b_str(" + py_expr + ")}"
-                except Exception:
-                    return "{" + expr + "}"
+            parts = []
+            buf = []
 
-            transpiled_str = re.sub(r"\{([^{}]+)\}", repl, s)
-            return "f" + self._escape_str(transpiled_str)
+            def flush():
+                if buf:
+                    parts.append(self._escape_str("".join(buf)))
+                    buf.clear()
+
+            i = 0
+            while i < len(s):
+                if s[i:i + 2] == "{{":
+                    buf.append("{")
+                    i += 2
+                    continue
+                if s[i:i + 2] == "}}":
+                    buf.append("}")
+                    i += 2
+                    continue
+                if s[i] == "{":
+                    end = _find_interp_end(s, i)
+                    if end is None:
+                        buf.append("{")
+                        i += 1
+                        continue
+                    expr = s[i + 1:end].strip()
+                    fallback = self._escape_str("{" + expr + "}")
+                    self.helpers_needed.add("_b_str")
+                    self.helpers_needed.add("_b_str_safe")
+                    try:
+                        tokens = tokenize(expr)
+                        filtered = [t for t in tokens if t.type not in (TokType.INDENT, TokType.NEWLINE)]
+                        p = Parser(filtered)
+                        p._allow_amp = True
+                        expr_node = p.parse_expr()
+                        body = self.gen_expr(expr_node)
+                    except Exception:
+                        # Непарсящееся выражение: тело, которое всегда падает,
+                        # чтобы сработал fallback в _b_str_safe
+                        body = "(1/0)"
+                    flush()
+                    parts.append("_b_str_safe(lambda: " + body + ", " + fallback + ")")
+                    i = end + 1
+                    continue
+                if s[i] == "}":
+                    buf.append("}")
+                    i += 1
+                    continue
+                buf.append(s[i])
+                i += 1
+            flush()
+            if not parts:
+                return "''"
+            return " + ".join(parts)
         return self._escape_str(n.value)
 
     def ge_Bool(self, n):
@@ -1117,8 +1329,8 @@ class Transpiler:
         if op == "+":
             # Как в интерпретаторе: строка + число не падает, а предупреждает
             # и конкатенирует через str() — голый Python тут кидал TypeError
-            self.helpers_needed.add("__b_add")
-            return f"__b_add({l}, {r}, {n.line})"
+            self.helpers_needed.add("_b_add")
+            return f"_b_add({l}, {r}, {n.line})"
         if op in ("-", "*", "/", "%"):
             if op == "/":
                 # Нужна защита от деления на ноль — Python сам кинет ZeroDivisionError
@@ -1135,6 +1347,18 @@ class Transpiler:
         if n.op == "not":
             return f"(not {v})"
         return v
+
+    def _lookup_module_func(self, mod, attr):
+        """Шаблон функции модуля с учётом рус/англ партнёра и регистра."""
+        candidates = [mod]
+        partner = MODULE_PARTNER.get(mod)
+        if partner:
+            candidates.append(partner)
+        for key in candidates:
+            func_map = MODULE_FUNC_MAP.get(key, {})
+            if attr in func_map:
+                return func_map[attr]
+        return None
 
     def ge_Attr(self, n):
         # Проверка: может это модуль?
@@ -1159,11 +1383,11 @@ class Transpiler:
                     # Генерируем lambda, принимающую сколько надо аргументов (хак — через *args)
                     return self._make_lambda_for(tpl)
 
-            if mod_name in self.module_aliases and mod_name in MODULE_FUNC_MAP:
+            if mod_name in self.module_aliases:
                 attr = n.attr.lower()
-                func_map = MODULE_FUNC_MAP[mod_name]
-                if attr in func_map:
-                    tpl, imps = func_map[attr]
+                found = self._lookup_module_func(mod_name, attr)
+                if found:
+                    tpl, imps = found
                     for i in imps:
                         self.imports.add(i)
                     self._register_helpers_for_tpl(tpl)
@@ -1195,11 +1419,11 @@ class Transpiler:
         """Добавить нужные helper-функции для специального объекта."""
         names = set()
         if mod in ("цвет", "color"):
-            if attr in ("радуга", "rainbow"): names.add("__b_rainbow")
-            if attr in ("огонь", "fire"): names.add("__b_rainbow")  # общий файл
-            if attr in ("градиент", "gradient"): names.add("__b_rainbow")
-            if attr in ("микс", "mix"): names.add("__b_rainbow")
-            if attr in ("палитра", "palette"): names.add("__b_rainbow")
+            if attr in ("радуга", "rainbow"): names.add("_b_rainbow")
+            if attr in ("огонь", "fire"): names.add("_b_rainbow")  # общий файл
+            if attr in ("градиент", "gradient"): names.add("_b_rainbow")
+            if attr in ("микс", "mix"): names.add("_b_rainbow")
+            if attr in ("палитра", "palette"): names.add("_b_rainbow")
         return names
 
     def _make_lambda_for(self, tpl):
@@ -1236,17 +1460,17 @@ class Transpiler:
                     return self._format_tpl(tpl, n.args)
 
                 # Импортированные модули
-                if mod in self.module_aliases and mod in MODULE_FUNC_MAP:
-                    func_map = MODULE_FUNC_MAP[mod]
-                    if attr in func_map:
-                        tpl, imps = func_map[attr]
+                if mod in self.module_aliases:
+                    found = self._lookup_module_func(mod, attr)
+                    if found:
+                        tpl, imps = found
                         for i in imps:
                             self.imports.add(i)
                         # Регистрируем нужные helper-функции
                         self._register_helpers_for_tpl(tpl)
                         return self._format_tpl(tpl, n.args)
 
-            # Методы строк/списков: л.добавить(4) → __b_push(л, 4).
+            # Методы строк/списков: л.добавить(4) → _b_push(л, 4).
             # Только если объект — не экземпляр класса и не словарь
             tpl = self._method_tpl_for(n.func.obj, attr)
             if tpl:
@@ -1261,16 +1485,16 @@ class Transpiler:
         return f"{func}({args})"
 
     def _register_helpers_for_tpl(self, tpl):
-        """Если в шаблоне есть __b_XXX — зарегистрировать как нужный."""
+        """Если в шаблоне есть _b_XXX — зарегистрировать как нужный."""
         import re
-        for m in re.finditer(r"__b_\w+", tpl):
+        for m in re.finditer(r"_b_\w+", tpl):
             self.helpers_needed.add(m.group(0))
 
     # Шаблоны, у которых отсутствующий аргумент легален (helper сам
     # подставит значение по умолчанию, как интерпретатор)
     _OPTIONAL_TPL_MARKERS = (
-        "__b_password", "__b_aes_key", "__b_token", "__b_salt", "__b_key",
-        "__b_round", "__b_rich_", "__b_choice", "sys.exit", ".split(",
+        "_b_password", "_b_aes_key", "_b_token", "_b_salt", "_b_key",
+        "_b_round", "_b_rich_", "_b_choice", "sys.exit", ".split(",
     )
 
     def _format_tpl(self, tpl, args_nodes):
@@ -1293,26 +1517,26 @@ class Transpiler:
     def ge_InputExpr(self, n):
         prompt = self.gen_expr(n.prompt) if n.prompt else "''"
         default = self.gen_expr(n.default) if n.default else "None"
-        # __b_input превращает EOF в понятную ошибку вместо
+        # _b_input превращает EOF в понятную ошибку вместо
         # пользующегося EOFError-трейсбека (а «или дефолт» при EOF
         # не должен зацикливаться, как в интерпретаторе)
-        self.helpers_needed.add("__b_input_to_num")
+        self.helpers_needed.add("_b_input_to_num")
 
         if n.strict:
             # Строгий режим — просто input (приведение упадёт, если неверный)
-            return f"__b_input(str({prompt}))"
+            return f"_b_input(str({prompt}))"
 
         # С дефолтом или без
         if n.default is not None:
-            return f"__b_input_with_default(__b_input(str({prompt})), {default})"
+            return f"_b_input_with_default(_b_input(str({prompt})), {default})"
 
-        return f"__b_input(str({prompt}))"
+        return f"_b_input(str({prompt}))"
 
 
 # ===== Helper-функции (включаются в сгенерированный код) =====
 
 HELPER_PRINT = '''\
-def __b_print(text, fg=None, bg=None, styles=None):
+def _b_print(text, fg=None, bg=None, styles=None):
     """Цветная печать с поддержкой rich и ANSI-fallback."""
     _palette = {
         "красный":"#FF0000","red":"#FF0000","зелёный":"#00FF00","зеленый":"#00FF00",
@@ -1387,17 +1611,17 @@ def __b_print(text, fg=None, bg=None, styles=None):
 '''
 
 HELPER_INPUT_NUM = '''\
-def __b_input(prompt=""):
+def _b_input(prompt=""):
     """input() с понятной ошибкой при EOF (как в интерпретаторе)."""
     try:
         return input(prompt)
     except EOFError:
         raise Exception("Ввод прерван: данных больше нет (EOF)")
 
-def __b_input_with_default(raw, default):
+def _b_input_with_default(raw, default):
     """Пустой ввод → default, иначе сырой ввод.
 
-    Приведение типа делает __b_coerce (как в интерпретаторе) — здесь
+    Приведение типа делает _b_coerce (как в интерпретаторе) — здесь
     не конвертируем, иначе "ввод или дефолт" вёл бы себя иначе, чем в b."""
     if not str(raw).strip():
         return default
@@ -1405,7 +1629,7 @@ def __b_input_with_default(raw, default):
 '''
 
 HELPER_STR = '''\
-def __b_str(v):
+def _b_str(v):
     """Строковое представление b: None → "ничего", True/False → истина/ложь."""
     if v is None:
         return "ничего"
@@ -1418,10 +1642,17 @@ def __b_str(v):
     if callable(v) and hasattr(v, "__name__"):
         return "<функция %s>" % v.__name__
     return str(v)
+
+def _b_str_safe(fn, fallback):
+    """Интерполяция: ошибка выражения → оставляем {выражение} как в интерпретаторе."""
+    try:
+        return _b_str(fn())
+    except Exception:
+        return fallback
 '''
 
 HELPER_ADD = '''\
-def __b_type_name(v):
+def _b_type_name(v):
     if v is None: return "ничего"
     if isinstance(v, bool): return "бул"
     if isinstance(v, (int, float)): return "число"
@@ -1430,18 +1661,18 @@ def __b_type_name(v):
     if isinstance(v, dict): return "словарь"
     return type(v).__name__
 
-def __b_add(l, r, line=None):
+def _b_add(l, r, line=None):
     """Сложение как в интерпретаторе: строка + число предупреждает и конкатенирует."""
     if isinstance(l, str) or isinstance(r, str):
         if type(l) is not type(r):
-            __b_warn("Складываешь {} и {}".format(__b_type_name(l), __b_type_name(r)),
+            _b_warn("Складываешь {} и {}".format(_b_type_name(l), _b_type_name(r)),
                      line, "Используй 'соединить' или приведи тип")
         return str(l) + str(r)
     return l + r
 '''
 
 HELPER_MATH = '''\
-def __b_round(x, nd=None):
+def _b_round(x, nd=None):
     """математика.округлить: со вторым аргументом — число знаков (как в интерпретаторе)."""
     if nd is None:
         return round(x)
@@ -1449,14 +1680,14 @@ def __b_round(x, nd=None):
 '''
 
 HELPER_PUSH = '''\
-def __b_push(lst, *items):
+def _b_push(lst, *items):
     """Добавляет элементы в список и возвращает его (как в интерпретаторе)."""
     lst.extend(items)
     return lst
 '''
 
 HELPER_RICH = '''\
-def __b_rich_print(text, style=None):
+def _b_rich_print(text, style=None):
     """Печать через rich с fallback на обычный print."""
     try:
         from rich.console import Console
@@ -1464,7 +1695,7 @@ def __b_rich_print(text, style=None):
     except ImportError:
         print(text)
 
-def __b_rich_panel(text, title=None):
+def _b_rich_panel(text, title=None):
     try:
         from rich.console import Console
         from rich.panel import Panel
@@ -1472,7 +1703,7 @@ def __b_rich_panel(text, title=None):
     except ImportError:
         print("=== {} ===\\n{}\\n===".format(title or "", text))
 
-def __b_rich_rule(text=""):
+def _b_rich_rule(text=""):
     try:
         from rich.console import Console
         from rich.rule import Rule
@@ -1480,7 +1711,7 @@ def __b_rich_rule(text=""):
     except ImportError:
         print("-" * 40)
 
-def __b_rich_tree(text):
+def _b_rich_tree(text):
     try:
         from rich.console import Console
         from rich.tree import Tree
@@ -1488,7 +1719,7 @@ def __b_rich_tree(text):
     except ImportError:
         print(text)
 
-def __b_rich_code(text, lang="python"):
+def _b_rich_code(text, lang="python"):
     try:
         from rich.console import Console
         from rich.syntax import Syntax
@@ -1498,14 +1729,14 @@ def __b_rich_code(text, lang="python"):
 '''
 
 HELPER_ASK = '''\
-def __b_ask_text(prompt):
+def _b_ask_text(prompt):
     try:
         import questionary
         return questionary.text(str(prompt)).ask()
     except ImportError:
         return input(str(prompt) + " ")
 
-def __b_ask_password(prompt):
+def _b_ask_password(prompt):
     try:
         import questionary
         return questionary.password(str(prompt)).ask()
@@ -1513,14 +1744,14 @@ def __b_ask_password(prompt):
         import getpass
         return getpass.getpass(str(prompt) + " ")
 
-def __b_ask_confirm(prompt):
+def _b_ask_confirm(prompt):
     try:
         import questionary
         return questionary.confirm(str(prompt)).ask()
     except ImportError:
         return input(str(prompt) + " (y/n): ").lower().startswith("y")
 
-def __b_ask_select(prompt, choices):
+def _b_ask_select(prompt, choices):
     try:
         import questionary
         return questionary.select(str(prompt), choices=list(choices)).ask()
@@ -1530,14 +1761,14 @@ def __b_ask_select(prompt, choices):
             print("  {}. {}".format(i + 1, c))
         return list(choices)[int(input("> ")) - 1]
 
-def __b_ask_checkbox(prompt, choices):
+def _b_ask_checkbox(prompt, choices):
     try:
         import questionary
         return questionary.checkbox(str(prompt), choices=list(choices)).ask()
     except ImportError:
         return list(choices)
 
-def __b_ask_path(prompt):
+def _b_ask_path(prompt):
     try:
         import questionary
         return questionary.path(str(prompt)).ask()
@@ -1546,27 +1777,27 @@ def __b_ask_path(prompt):
 '''
 
 HELPER_CRYPTO = '''\
-def __b_token_hex(n=None):
+def _b_token_hex(n=None):
     """криптография.токен: по умолчанию 16 байт (как в интерпретаторе)."""
     import secrets
     return secrets.token_hex(16 if n is None else int(n))
 
-def __b_salt_hex(n=None):
+def _b_salt_hex(n=None):
     import secrets
     return secrets.token_bytes(16 if n is None else int(n)).hex()
 
-def __b_key_hex(n=None):
+def _b_key_hex(n=None):
     import secrets
     return secrets.token_bytes(32 if n is None else int(n)).hex()
 
-def __b_password(n=None):
+def _b_password(n=None):
     """Случайный пароль (как криптография.пароль)."""
     import secrets
     length = 16 if n is None else int(n)
     alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%"
     return "".join(secrets.choice(alphabet) for _ in range(length))
 
-def __b_file_hash(path):
+def _b_file_hash(path):
     """SHA-256 файла (как криптография.хеш_файла)."""
     import hashlib
     h = hashlib.sha256()
@@ -1575,14 +1806,14 @@ def __b_file_hash(path):
             h.update(chunk)
     return h.hexdigest()
 
-def __b_aes_key(_=None):
+def _b_aes_key(_=None):
     try:
         from cryptography.fernet import Fernet
         return Fernet.generate_key().decode()
     except ImportError:
         return "⚠ pip install cryptography"
 
-def __b_aes_encrypt(text, key):
+def _b_aes_encrypt(text, key):
     try:
         from cryptography.fernet import Fernet
         f = Fernet(key.encode() if isinstance(key, str) else key)
@@ -1590,7 +1821,7 @@ def __b_aes_encrypt(text, key):
     except ImportError:
         return "⚠ pip install cryptography"
 
-def __b_aes_decrypt(text, key):
+def _b_aes_decrypt(text, key):
     try:
         from cryptography.fernet import Fernet
         f = Fernet(key.encode() if isinstance(key, str) else key)
@@ -1600,8 +1831,8 @@ def __b_aes_decrypt(text, key):
 '''
 
 HELPER_COERCE = '''\
-def __b_coerce(value, type_):
-    """Мягкое приведение типа с предупреждением при неудаче."""
+def _b_coerce(value, type_, line=None):
+    """Мягкое приведение типа с предупреждением при неудаче (как в интерпретаторе)."""
     # ничего остаётся ничем для любого типа (как в интерпретаторе)
     if value is None:
         return None
@@ -1611,8 +1842,7 @@ def __b_coerce(value, type_):
             if isinstance(value, (int, float)): return value
             if isinstance(value, str):
                 v = value.strip()
-                if not v: return 0
-                if "." in v: return float(v)
+                if "." in v or "e" in v or "E" in v: return float(v)
                 return int(v)
             return 0
         if type_ == "string":
@@ -1621,7 +1851,7 @@ def __b_coerce(value, type_):
             return str(value)
         if type_ == "bool":
             if isinstance(value, str):
-                return value.lower() not in ("", "ложь", "false", "0", "нет", "no")
+                return value.strip().lower() not in ("", "ложь", "false", "0", "нет", "no")
             return bool(value)
         if type_ == "list":
             if isinstance(value, list): return value
@@ -1634,35 +1864,45 @@ def __b_coerce(value, type_):
             return dict(value)
         return value
     except Exception:
-        import sys
-        print("\\033[33m⚠ Не удалось привести к " + type_ + "\\033[0m", file=sys.stderr)
+        header = "⚠ Предупреждение (строка {}): Не удалось привести {} к {}".format(line, type(value).__name__, type_) if line else "⚠ Предупреждение: Не удалось привести {} к {}".format(type(value).__name__, type_)
+        print("\\033[38;2;255;191;0m" + header + "\\033[0m")
+        if type_ == "number": return 0
+        if type_ == "string": return ""
+        if type_ == "bool":   return False
+        if type_ == "list":   return []
+        if type_ == "dict":   return {}
         return value
 '''
 
 HELPER_FILE = '''\
-def __b_file_read(path):
+def _b_file_read(path):
     with open(path, "r", encoding="utf-8") as _f:
         return _f.read()
 
-def __b_file_write(path, text):
+def _b_file_write(path, text):
     with open(path, "w", encoding="utf-8") as _f:
         _f.write(str(text))
     return True
 
-def __b_file_append(path, text):
+def _b_file_append(path, text):
     with open(path, "a", encoding="utf-8") as _f:
         _f.write(str(text))
+    return True
+
+def _b_file_delete(path):
+    import os as _os
+    _os.remove(path)
     return True
 '''
 
 HELPER_SHUFFLE = '''\
-def __b_shuffle(lst):
+def _b_shuffle(lst):
     import random as _r
     lst = list(lst)
     _r.shuffle(lst)
     return lst
 
-def __b_choice(lst, n=None):
+def _b_choice(lst, n=None):
     """рандом.выбор: один элемент или образец из n (как в интерпретаторе)."""
     import random as _r
     if n is None:
@@ -1671,7 +1911,7 @@ def __b_choice(lst, n=None):
 '''
 
 HELPER_DOWNLOAD = '''\
-def __b_request(url):
+def _b_request(url):
     """сеть.запрос с fallback, если requests не установлен (как в интерпретаторе)."""
     try:
         import requests as _r
@@ -1679,7 +1919,7 @@ def __b_request(url):
     except ImportError:
         return "⚠ Установите: pip install requests"
 
-def __b_download(url, path):
+def _b_download(url, path):
     import requests as _r
     resp = _r.get(url)
     with open(path, "wb") as _f:
@@ -1704,7 +1944,7 @@ def _b_resolve_color(c):
     if c.startswith("#"): return c
     return _B_PALETTE.get(c.lower(), "#FFFFFF")
 
-def __b_rainbow(text):
+def _b_rainbow(text):
     colors = ["#FF0000","#FF8800","#FFFF00","#00FF00","#00FFFF","#0088FF","#8800FF"]
     s = str(text)
     try:
@@ -1722,7 +1962,7 @@ def __b_rainbow(text):
             out += "\\033[38;2;{};{};{}m{}".format(r, g, b, ch)
         print(out + "\\033[0m")
 
-def __b_fire(text):
+def _b_fire(text):
     colors = ["#FFFF00","#FFAA00","#FF6600","#FF3300","#CC0000"]
     s = str(text)
     try:
@@ -1736,7 +1976,7 @@ def __b_fire(text):
     except ImportError:
         print(s)
 
-def __b_gradient(text, c1, c2):
+def _b_gradient(text, c1, c2):
     c1 = _b_resolve_color(c1); c2 = _b_resolve_color(c2)
     r1,g1,b1 = int(c1[1:3],16), int(c1[3:5],16), int(c1[5:7],16)
     r2,g2,b2 = int(c2[1:3],16), int(c2[3:5],16), int(c2[5:7],16)
@@ -1755,14 +1995,14 @@ def __b_gradient(text, c1, c2):
     except ImportError:
         print(s)
 
-def __b_mix(c1, c2):
+def _b_mix(c1, c2):
     c1 = _b_resolve_color(c1); c2 = _b_resolve_color(c2)
     r = (int(c1[1:3],16) + int(c2[1:3],16)) // 2
     g = (int(c1[3:5],16) + int(c2[3:5],16)) // 2
     b = (int(c1[5:7],16) + int(c2[5:7],16)) // 2
     return "#{:02X}{:02X}{:02X}".format(r, g, b)
 
-def __b_show_palette():
+def _b_show_palette():
     try:
         from rich.console import Console as _C
         from rich.table import Table as _TB
@@ -1784,7 +2024,7 @@ HELPER_FSTRING = '''\
 '''
 
 HELPER_WARN = '''\
-def __b_warn(message, line=None, hint=None):
+def _b_warn(message, line=None, hint=None):
     """Предупреждение в формате интерпретатора (со строкой и подсказкой)."""
     header = "⚠ Предупреждение (строка {}): {}".format(line, message) if line else "⚠ Предупреждение: {}".format(message)
     try:

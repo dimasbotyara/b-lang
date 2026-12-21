@@ -250,6 +250,9 @@ def _tokenize_line(line, lineno, start_col, tokens):
             tokens.append(Token(TokType.COLON, ":", lineno, col))
         elif ch == "=":
             tokens.append(Token(TokType.ASSIGN, "=", lineno, col))
+        elif ch == ";":
+            # ; — ещё один разделитель команд в строке (как &&)
+            tokens.append(Token(TokType.AMP, ";", lineno, col))
         elif ch == "#":
             # Hex-цвет вида #FFA500 — токенизируем как строку
             j = i + 1

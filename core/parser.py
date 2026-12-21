@@ -129,6 +129,9 @@ class Parser:
     def __init__(self, tokens):
         self.tokens = tokens
         self.pos = 0
+        # Внутри выражения (условия, скобки, правая часть) && — логическое «и»;
+        # на уровне строки-предложения && остаётся разделителем команд
+        self._allow_amp = False
 
     # ---------- утилиты ----------
     def peek(self, offset=0):
@@ -221,6 +224,11 @@ class Parser:
         stmts = [self.parse_statement(parent_indent, line_indent)]
         while self.peek().type == TokType.AMP:
             self.advance()
+            # Пустые разделители (&&/;) подряд и разделитель в конце строки — можно
+            while self.peek().type == TokType.AMP:
+                self.advance()
+            if self.peek().type in (TokType.NEWLINE, TokType.EOF, TokType.INDENT):
+                break
             stmts.append(self.parse_statement(parent_indent, line_indent))
 
         # Съесть newline. Остальные токены в той же строке — ошибка:
@@ -293,14 +301,14 @@ class Parser:
         value = None
         if self.peek().type == TokType.ASSIGN:
             self.advance()
-            value = self.parse_expr()
+            value = self._parse_expr_amp()
         elif self.peek().type == TokType.IDENT and self.peek().value.lower() in NEW:
             # пусть пёс новый Собака "Шарик" — создание объекта без '='
-            value = self.parse_expr()
+            value = self._parse_expr_amp()
         elif not self._is_print_terminator():
             # пусть м рандом.монетка — значение без '=' (как и с «новый» выше).
             # Раньше хвост строки молча становился отдельным оператором.
-            value = self.parse_expr()
+            value = self._parse_expr_amp()
         return Let(name, type_, value, line)
 
     def parse_assign_or_expr(self):
@@ -308,7 +316,7 @@ class Parser:
         expr = self.parse_expr()
         if self.peek().type == TokType.ASSIGN:
             self.advance()
-            value = self.parse_expr()
+            value = self._parse_expr_amp()
             return Assign(expr, value, line)
         return ExprStmt(expr, line)
 
@@ -455,7 +463,8 @@ class Parser:
     def parse_if(self, parent_indent):
         line = self.peek().line
         self.advance()  # if
-        cond = self.parse_expr()
+        cond = self._parse_expr_amp()
+        self._eat_block_colon()
         body = self.parse_block(parent_indent)
         elifs = []
         else_body = None
@@ -483,17 +492,20 @@ class Parser:
                 # Может быть "иначе если"
                 if self.peek().type == TokType.IDENT and self.peek().value.lower() in IF:
                     self.advance()
-                    econd = self.parse_expr()
+                    econd = self._parse_expr_amp()
+                    self._eat_block_colon()
                     ebody = self.parse_block(parent_indent if parent_indent != -1 else 0)
                     elifs.append((econd, ebody))
                     self.eat_newlines()
                     continue
                 else:
+                    self._eat_block_colon()
                     else_body = self.parse_block(parent_indent if parent_indent != -1 else 0)
                     break
             elif t.type == TokType.IDENT and t.value.lower() in ELIF:
                 self.advance()
-                econd = self.parse_expr()
+                econd = self._parse_expr_amp()
+                self._eat_block_colon()
                 ebody = self.parse_block(parent_indent if parent_indent != -1 else 0)
                 elifs.append((econd, ebody))
                 self.eat_newlines()
@@ -507,7 +519,8 @@ class Parser:
     def parse_while(self, parent_indent):
         line = self.peek().line
         self.advance()
-        cond = self.parse_expr()
+        cond = self._parse_expr_amp()
+        self._eat_block_colon()
         body = self.parse_block(parent_indent)
         return While(cond, body, line)
 
@@ -520,7 +533,7 @@ class Parser:
             raise BSyntaxError("Ожидалось 'в' или 'in'", line=self.peek().line)
         self.advance()
 
-        start = self.parse_expr()
+        start = self._parse_expr_amp()
         end = None
         step = None
         exclusive = False
@@ -528,13 +541,13 @@ class Parser:
 
         if self.peek().type == TokType.RANGE:
             self.advance()
-            end = self.parse_expr()
+            end = self._parse_expr_amp()
             # опции
             while self.peek().type == TokType.IDENT:
                 w = self.peek().value.lower()
                 if w in STEP:
                     self.advance()
-                    step = self.parse_expr()
+                    step = self._parse_expr_amp()
                 elif w in EXCLUSIVE:
                     self.advance()
                     exclusive = True
@@ -543,15 +556,16 @@ class Parser:
         elif self.peek().type == TokType.COMMA:
             # для i в 1, 10 — тоже поддержим
             self.advance()
-            end = self.parse_expr()
+            end = self._parse_expr_amp()
             if self.peek().type == TokType.COMMA:
                 self.advance()
-                step = self.parse_expr()
+                step = self._parse_expr_amp()
         else:
             # Итерация по списку/строке
             iterable = start
             start = None
 
+        self._eat_block_colon()
         body = self.parse_block(parent_indent)
         return For(var, start, end, step, exclusive, iterable, body, line)
 
@@ -584,6 +598,15 @@ class Parser:
             break
         if paren and self.peek().type == TokType.RPAREN:
             self.advance()
+        seen_params = set()
+        for pname, _ptype in params:
+            if pname in seen_params:
+                raise BSyntaxError(
+                    f"Параметр '{pname}' объявлен дважды в функции {name}",
+                    line=line,
+                    hint="Убери повторяющееся имя параметра")
+            seen_params.add(pname)
+        self._eat_block_colon()
         body = self.parse_block(parent_indent)
         return FunctionDef(name, params, body, line)
 
@@ -591,6 +614,7 @@ class Parser:
         line = self.peek().line
         self.advance()
         name = self.consume(TokType.IDENT).value
+        self._eat_block_colon()
         body = self.parse_block(parent_indent)
         return ClassDef(name, body, line)
 
@@ -599,7 +623,7 @@ class Parser:
         self.advance()
         value = None
         if not self._is_print_terminator():
-            value = self.parse_expr()
+            value = self._parse_expr_amp()
         return Return(value, line)
 
     def parse_import(self):
@@ -611,6 +635,7 @@ class Parser:
     def parse_try(self, parent_indent):
         line = self.peek().line
         self.advance()  # try
+        self._eat_block_colon()
         body = self.parse_block(parent_indent)
         catch_var = None
         catch_body = None
@@ -628,11 +653,13 @@ class Parser:
                 self.advance()
                 if self.peek().type == TokType.IDENT:
                     catch_var = self.advance().value
+                self._eat_block_colon()
                 catch_body = self.parse_block(parent_indent if parent_indent != -1 else 0)
                 self.eat_newlines()
                 continue
             if t.type == TokType.IDENT and t.value.lower() in FINALLY:
                 self.advance()
+                self._eat_block_colon()
                 finally_body = self.parse_block(parent_indent if parent_indent != -1 else 0)
                 break
             self.pos = save_pos
@@ -642,13 +669,13 @@ class Parser:
     def parse_throw(self):
         line = self.peek().line
         self.advance()
-        value = self.parse_expr()
+        value = self._parse_expr_amp()
         return Throw(value, line)
 
     def parse_warn(self):
         line = self.peek().line
         self.advance()
-        value = self.parse_expr()
+        value = self._parse_expr_amp()
         return WarnNode(value, line)
 
     # ---------- выражения ----------
@@ -666,19 +693,35 @@ class Parser:
 
     def parse_and(self):
         left = self.parse_not()
-        while (self.peek().type == TokType.OP and self.peek().value == "&&") or \
-              (self.peek().type == TokType.IDENT and self.peek().value.lower() in AND):
-            # Внимание: && без контекста конца — это конкатенатор. Внутри выражения — AND.
-            # Используем AND только слово. && не трогаем здесь.
-            if self.peek().type == TokType.OP and self.peek().value == "&&":
-                # не AND — это разделитель команд! Выходим.
+        while True:
+            t = self.peek()
+            if t.type == TokType.AMP and t.value == "&&":
+                # && внутри выражения — логическое «и», а на уровне строки
+                # это разделитель команд (см. _allow_amp)
+                if not self._allow_amp:
+                    break
+                op = self.advance()
+            elif t.type == TokType.IDENT and t.value.lower() in AND:
+                op = self.advance()
+            else:
                 break
-            if self.peek().value.lower() not in AND:
-                break
-            op = self.advance()
             right = self.parse_not()
             left = BinOp("and", left, right, op.line)
         return left
+
+    def _parse_expr_amp(self):
+        """parse_expr в контексте, где && — логическое «и»."""
+        old = self._allow_amp
+        self._allow_amp = True
+        try:
+            return self.parse_expr()
+        finally:
+            self._allow_amp = old
+
+    def _eat_block_colon(self):
+        """Необязательное двоеточие после заголовка блока: если x:"""
+        if self.peek().type == TokType.COLON:
+            self.advance()
 
     def parse_not(self):
         if self.peek().type == TokType.IDENT and self.peek().value.lower() in NOT:
@@ -774,17 +817,19 @@ class Parser:
                 expr = self._maybe_call(expr)
             elif t.type == TokType.LBRACK:
                 self.advance()
-                idx = self.parse_expr()
+                idx = self._parse_expr_amp()
                 self.consume(TokType.RBRACK)
                 expr = Index(expr, idx, t.line)
             elif t.type == TokType.LPAREN:
                 self.advance()
                 args = []
                 if self.peek().type != TokType.RPAREN:
-                    args.append(self.parse_expr())
+                    args.append(self._parse_expr_amp())
                     while self.peek().type == TokType.COMMA:
                         self.advance()
-                        args.append(self.parse_expr())
+                        if self.peek().type == TokType.RPAREN:
+                            break
+                        args.append(self._parse_expr_amp())
                 self.consume(TokType.RPAREN)
                 expr = Call(expr, args, t.line)
             else:
@@ -881,7 +926,7 @@ class Parser:
 
         if t.type == TokType.LPAREN:
             self.advance()
-            expr = self.parse_expr()
+            expr = self._parse_expr_amp()
             self.consume(TokType.RPAREN)
             return expr
 
@@ -889,10 +934,12 @@ class Parser:
             self.advance()
             items = []
             if self.peek().type != TokType.RBRACK:
-                items.append(self.parse_expr())
+                items.append(self._parse_expr_amp())
                 while self.peek().type == TokType.COMMA:
                     self.advance()
-                    items.append(self.parse_expr())
+                    if self.peek().type == TokType.RBRACK:
+                        break
+                    items.append(self._parse_expr_amp())
             self.consume(TokType.RBRACK)
             return ListLit(items, t.line)
 
@@ -901,12 +948,14 @@ class Parser:
             pairs = []
             if self.peek().type != TokType.RBRACE:
                 while True:
-                    k = self.parse_expr()
+                    k = self._parse_expr_amp()
                     self.consume(TokType.COLON)
-                    v = self.parse_expr()
+                    v = self._parse_expr_amp()
                     pairs.append((k, v))
                     if self.peek().type == TokType.COMMA:
                         self.advance()
+                        if self.peek().type == TokType.RBRACE:
+                            break
                     else:
                         break
             self.consume(TokType.RBRACE)
@@ -935,22 +984,24 @@ class Parser:
                 prompt = None
                 strict = False
                 default = None
-                if self.peek().type == TokType.STRING or self.peek().type == TokType.IDENT:
-                    # вытягиваем prompt как первое выражение
-                    if not (self.peek().type == TokType.IDENT and
-                            self.peek().value.lower() in (STRICT | OR | AND)):
-                        prompt = self.parse_expr_no_mod()
-                # модификаторы
-                while self.peek().type == TokType.IDENT:
-                    w2 = self.peek().value.lower()
-                    if w2 in STRICT:
+                # Модификаторы и prompt в любом порядке:
+                # ввод "Текст: " строго | ввод строго "Текст: " | ввод или 0
+                for _ in range(3):
+                    t2 = self.peek()
+                    if t2.type == TokType.IDENT and t2.value.lower() in STRICT and not strict:
                         self.advance()
                         strict = True
-                    elif w2 in OR:
+                        continue
+                    if t2.type == TokType.IDENT and t2.value.lower() in OR and default is None:
                         self.advance()
                         default = self.parse_expr_no_mod()
-                    else:
-                        break
+                        continue
+                    if prompt is None and (t2.type == TokType.STRING or
+                            (t2.type == TokType.IDENT and
+                             t2.value.lower() not in (STRICT | OR | AND))):
+                        prompt = self.parse_expr_no_mod()
+                        continue
+                    break
                 return InputExpr(prompt, strict, default, t.line)
             self.advance()
             return Name(t.value, t.line)
