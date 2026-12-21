@@ -72,6 +72,10 @@ class BClass:
     def __repr__(self):
         return f"<класс {self.name}>"
 
+class _ModuleDict(dict):
+    """Функции модуля: атрибут ищется без учёта регистра (математика.Корень)."""
+    pass
+
 class BInstance:
     def __init__(self, cls):
         self.cls = cls
@@ -113,7 +117,7 @@ class Interpreter:
 
     def _make_color_module(self):
         """Модуль-псевдообъект для цвет.радуга и т.д."""
-        return {
+        return _ModuleDict({
             "радуга": lambda args: rainbow(args[0] if args else ""),
             "rainbow": lambda args: rainbow(args[0] if args else ""),
             "огонь": lambda args: fire(args[0] if args else ""),
@@ -124,7 +128,7 @@ class Interpreter:
             "mix": lambda args: mix(args[0], args[1]),
             "палитра": lambda args: show_palette(),
             "palette": lambda args: show_palette(),
-        }
+        })
 
     def run(self, program):
         if self.filename:
@@ -341,10 +345,13 @@ class Interpreter:
                 hint="Доступные: рандом, математика, время, файл, текст, сеть, система, криптография, богатый, вопрос"
             )
         # Регистрируем модуль как объект с его функциями
-        scope.set(node.name, mod["functions"], declare=True)
-        # Также регистрируем алиасы имени модуля
+        functions = _ModuleDict(mod["functions"])
+        scope.set(node.name, functions, declare=True)
+        self.modules[node.name.lower()] = functions
+        # Также регистрируем алиасы имени модуля (импорт рандом → random.*)
         for alias in mod.get("aliases", []):
-            scope.set(alias, mod["functions"], declare=True)
+            scope.set(alias, functions, declare=True)
+            self.modules[alias.lower()] = functions
 
     def exec_Try(self, node, scope):
         try:
@@ -398,7 +405,24 @@ class Interpreter:
         return n.value
     def eval_Bool(self, n, s): return n.value
     def eval_Null(self, n, s): return None
-    def eval_Name(self, n, s): return s.get(n.name)
+    def eval_Name(self, n, s):
+        try:
+            return s.get(n.name)
+        except BNameError:
+            low = n.name.lower()
+            # Синонимы self и встроенный цвет — в любом регистре (Я, Self, ЦВЕТ)
+            if low in ("я", "self", "this"):
+                try:
+                    return s.get(low)
+                except BNameError:
+                    pass
+            if low in ("цвет", "color"):
+                return self.global_scope.vars.get("цвет")
+            # Модули можно писать в любом регистре: Рандом.кубик, RANDOM.кубик
+            mod = self.modules.get(low)
+            if mod is not None:
+                return mod
+            raise
 
     def eval_ListLit(self, n, s):
         return [self.eval_expr(i, s) for i in n.items]
@@ -475,6 +499,9 @@ class Interpreter:
         if isinstance(obj, dict):
             if attr in obj:
                 return obj[attr]
+            # Функции модулей не чувствительны к регистру (математика.Корень)
+            if isinstance(obj, _ModuleDict) and attr.lower() in obj:
+                return obj[attr.lower()]
             raise BNameError(f"Нет атрибута '{attr}'", line=line)
         if isinstance(obj, BInstance):
             if attr in obj.fields:
@@ -561,7 +588,10 @@ class Interpreter:
                 scope = Scope(init.closure)
                 scope.set("я", inst, declare=True)
                 scope.set("self", inst, declare=True)
+                scope.set("this", inst, declare=True)
                 for (pname, ptype), val in zip(init.params, args):
+                    if ptype and ptype != "any":
+                        val = self._coerce(val, ptype, line)
                     scope.set(pname, val, type_=ptype, declare=True)
                 try:
                     self._exec_block(init.body, scope)
@@ -582,7 +612,10 @@ class Interpreter:
             scope = Scope(bfn.closure)
             scope.set("я", inst, declare=True)
             scope.set("self", inst, declare=True)
+            scope.set("this", inst, declare=True)
             for (pname, ptype), val in zip(bfn.params, args):
+                if ptype and ptype != "any":
+                    val = self._coerce(val, ptype, line)
                 scope.set(pname, val, type_=ptype, declare=True)
             try:
                 self._exec_block(bfn.body, scope)
@@ -639,7 +672,7 @@ class Interpreter:
                 if isinstance(value, (int, float)): return value
                 if isinstance(value, str):
                     v = value.strip()
-                    if "." in v: return float(v)
+                    if "." in v or "e" in v or "E" in v: return float(v)
                     return int(v)
                 return 0
             if type_ == "string":
@@ -647,7 +680,9 @@ class Interpreter:
                 if value is False: return "ложь"
                 return str(value)
             if type_ == "bool":
-                return bool(value) and value not in ("", "ложь", "false", "0", 0)
+                if isinstance(value, str):
+                    return value.strip().lower() not in ("", "ложь", "false", "0", "нет", "no")
+                return bool(value)
             if type_ == "list":
                 if isinstance(value, list): return value
                 return list(value)
@@ -676,6 +711,9 @@ class Interpreter:
         return bool(v)
 
     def _stringify(self, v):
+        # Метод объекта как значение — не показываем внутреннюю обёртку
+        if isinstance(v, tuple) and len(v) == 3 and v[0] == "method":
+            return f"<функция {v[2].name}>"
         if v is None: return "ничего"
         if v is True: return "истина"
         if v is False: return "ложь"
@@ -692,24 +730,69 @@ class Interpreter:
         return type(v).__name__
 
     def _interpolate(self, s, scope):
-        """f-строки без f: {выражение} с поддержкой любых вычислений."""
-        import re
-        def repl(m):
-            expr = m.group(1).strip()
-            try:
-                # Токенизируем внутренности скобок
-                tokens = tokenize(expr)
-                # Фильтруем служебные токены отступов и переносов
-                filtered_tokens = [t for t in tokens if t.type not in (TokType.INDENT, TokType.NEWLINE)]
+        """{выражение} внутри строки; {{ и }} — экранированные скобки."""
+        out = []
+        i = 0
+        while i < len(s):
+            if s[i:i + 2] == "{{":
+                out.append("{")
+                i += 2
+                continue
+            if s[i:i + 2] == "}}":
+                out.append("}")
+                i += 2
+                continue
+            if s[i] == "{":
+                end = _interp_end(s, i)
+                if end is None:
+                    out.append(s[i:])
+                    break
+                expr = s[i + 1:end].strip()
+                out.append(self._interp_value(expr, scope))
+                i = end + 1
+                continue
+            out.append(s[i])
+            i += 1
+        return "".join(out)
 
-                p = Parser(filtered_tokens)
-                node = p.parse_expr()
-                return self._stringify(self.eval_expr(node, scope))
-            except Exception as e:
-                if self.debug:
-                    print(f"DEBUG Interpolation Error: {e}")
-                return "{" + expr + "}"
-        return re.sub(r"\{([^{}]+)\}", repl, s)
+    def _interp_value(self, expr, scope):
+        try:
+            tokens = tokenize(expr)
+            filtered = [t for t in tokens if t.type not in (TokType.INDENT, TokType.NEWLINE)]
+            p = Parser(filtered)
+            p._allow_amp = True
+            node = p.parse_expr()
+            return self._stringify(self.eval_expr(node, scope))
+        except Exception as e:
+            if self.debug:
+                print(f"DEBUG Interpolation Error: {e}")
+            # Неудавшееся выражение оставляем как есть (как задумано раньше)
+            return "{" + expr + "}"
+
+
+def _interp_end(s, start):
+    """Индекс закрывающей '}' для '{' в позиции start (с учётом вложенности и строк)."""
+    depth = 0
+    quote = None
+    i = start
+    while i < len(s):
+        ch = s[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
 
 
 # ===== Методы строк/списков =====

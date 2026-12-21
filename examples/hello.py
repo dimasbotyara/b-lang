@@ -9,7 +9,7 @@ try:
 except ImportError:
     _B_HAS_RICH = False
 
-def __b_print(text, fg=None, bg=None, styles=None):
+def _b_print(text, fg=None, bg=None, styles=None):
     """Цветная печать с поддержкой rich и ANSI-fallback."""
     _palette = {
         "красный":"#FF0000","red":"#FF0000","зелёный":"#00FF00","зеленый":"#00FF00",
@@ -83,23 +83,27 @@ def __b_print(text, fg=None, bg=None, styles=None):
         print(text)
 
 
-def __b_coerce(value, type_):
-    """Мягкое приведение типа с предупреждением при неудаче."""
+def _b_coerce(value, type_, line=None):
+    """Мягкое приведение типа с предупреждением при неудаче (как в интерпретаторе)."""
+    # ничего остаётся ничем для любого типа (как в интерпретаторе)
+    if value is None:
+        return None
     try:
         if type_ == "number":
             if isinstance(value, bool): return int(value)
             if isinstance(value, (int, float)): return value
             if isinstance(value, str):
                 v = value.strip()
-                if not v: return 0
-                if "." in v: return float(v)
+                if "." in v or "e" in v or "E" in v: return float(v)
                 return int(v)
             return 0
         if type_ == "string":
-            return str(value) if value is not None else ""
+            if value is True: return "истина"
+            if value is False: return "ложь"
+            return str(value)
         if type_ == "bool":
             if isinstance(value, str):
-                return value.lower() not in ("", "ложь", "false", "0", "нет", "no")
+                return value.strip().lower() not in ("", "ложь", "false", "0", "нет", "no")
             return bool(value)
         if type_ == "list":
             if isinstance(value, list): return value
@@ -112,8 +116,13 @@ def __b_coerce(value, type_):
             return dict(value)
         return value
     except Exception:
-        import sys
-        print("\033[33m⚠ Не удалось привести к " + type_ + "\033[0m", file=sys.stderr)
+        header = "⚠ Предупреждение (строка {}): Не удалось привести {} к {}".format(line, type(value).__name__, type_) if line else "⚠ Предупреждение: Не удалось привести {} к {}".format(type(value).__name__, type_)
+        print("\033[38;2;255;191;0m" + header + "\033[0m")
+        if type_ == "number": return 0
+        if type_ == "string": return ""
+        if type_ == "bool":   return False
+        if type_ == "list":   return []
+        if type_ == "dict":   return {}
         return value
 
 
@@ -133,7 +142,7 @@ def _b_resolve_color(c):
     if c.startswith("#"): return c
     return _B_PALETTE.get(c.lower(), "#FFFFFF")
 
-def __b_rainbow(text):
+def _b_rainbow(text):
     colors = ["#FF0000","#FF8800","#FFFF00","#00FF00","#00FFFF","#0088FF","#8800FF"]
     s = str(text)
     try:
@@ -151,7 +160,7 @@ def __b_rainbow(text):
             out += "\033[38;2;{};{};{}m{}".format(r, g, b, ch)
         print(out + "\033[0m")
 
-def __b_fire(text):
+def _b_fire(text):
     colors = ["#FFFF00","#FFAA00","#FF6600","#FF3300","#CC0000"]
     s = str(text)
     try:
@@ -165,7 +174,7 @@ def __b_fire(text):
     except ImportError:
         print(s)
 
-def __b_gradient(text, c1, c2):
+def _b_gradient(text, c1, c2):
     c1 = _b_resolve_color(c1); c2 = _b_resolve_color(c2)
     r1,g1,b1 = int(c1[1:3],16), int(c1[3:5],16), int(c1[5:7],16)
     r2,g2,b2 = int(c2[1:3],16), int(c2[3:5],16), int(c2[5:7],16)
@@ -184,14 +193,14 @@ def __b_gradient(text, c1, c2):
     except ImportError:
         print(s)
 
-def __b_mix(c1, c2):
+def _b_mix(c1, c2):
     c1 = _b_resolve_color(c1); c2 = _b_resolve_color(c2)
     r = (int(c1[1:3],16) + int(c2[1:3],16)) // 2
     g = (int(c1[3:5],16) + int(c2[3:5],16)) // 2
     b = (int(c1[5:7],16) + int(c2[5:7],16)) // 2
     return "#{:02X}{:02X}{:02X}".format(r, g, b)
 
-def __b_show_palette():
+def _b_show_palette():
     try:
         from rich.console import Console as _C
         from rich.table import Table as _TB
@@ -208,7 +217,7 @@ def __b_show_palette():
             print("  " + name + ": " + hex_c)
 
 
-def __b_str(v):
+def _b_str(v):
     """Строковое представление b: None → "ничего", True/False → истина/ложь."""
     if v is None:
         return "ничего"
@@ -222,9 +231,16 @@ def __b_str(v):
         return "<функция %s>" % v.__name__
     return str(v)
 
+def _b_str_safe(fn, fallback):
+    """Интерполяция: ошибка выражения → оставляем {выражение} как в интерпретаторе."""
+    try:
+        return _b_str(fn())
+    except Exception:
+        return fallback
+
 
 # ===== Программа =====
-__b_print('Привет, мир!', fg='зелёный', bg=None, styles=['жирный'])
-__b_rainbow('b lang работает!')
-имя = __b_coerce('программист', 'string')
-__b_print(f'Привет, {__b_str(имя)}!', fg='золотой', bg=None, styles=[])
+_b_print('Привет, мир!', fg='зелёный', bg=None, styles=['жирный'])
+_b_rainbow('b lang работает!')
+имя = _b_coerce('программист', 'string', 5)
+_b_print('Привет, ' + _b_str_safe(lambda: имя, '{имя}') + '!', fg='золотой', bg=None, styles=[])
