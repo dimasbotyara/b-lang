@@ -223,9 +223,19 @@ class Parser:
             self.advance()
             stmts.append(self.parse_statement(parent_indent, line_indent))
 
-        # Съесть newline
+        # Съесть newline. Остальные токены в той же строке — ошибка:
+        # раньше они молча парсились как «следующий оператор»
+        # (`пусть x = 5 6` тихо игнорировал 6 и выключал тело функции
+        # при `функция f a b`).
         if self.peek().type == TokType.NEWLINE:
             self.advance()
+        elif self.peek().type not in (TokType.EOF, TokType.INDENT):
+            t = self.peek()
+            raise BSyntaxError(
+                f"Неожиданный токен после оператора: {t.value!r}",
+                line=t.line,
+                hint="Возможно, пропущен оператор + - * / или разделитель && между командами"
+            )
         return stmts
 
     def parse_statement(self, parent_indent, line_indent=0):
@@ -286,6 +296,10 @@ class Parser:
             value = self.parse_expr()
         elif self.peek().type == TokType.IDENT and self.peek().value.lower() in NEW:
             # пусть пёс новый Собака "Шарик" — создание объекта без '='
+            value = self.parse_expr()
+        elif not self._is_print_terminator():
+            # пусть м рандом.монетка — значение без '=' (как и с «новый» выше).
+            # Раньше хвост строки молча становился отдельным оператором.
             value = self.parse_expr()
         return Let(name, type_, value, line)
 
@@ -546,7 +560,12 @@ class Parser:
         self.advance()
         name = self.consume(TokType.IDENT).value
         params = []
-        # параметры: имя [тип], ...
+        # Параметры: имя [тип] — через запятую или через пробел,
+        # допускается форма в скобках: функция f(a, b)
+        paren = False
+        if self.peek().type == TokType.LPAREN:
+            self.advance()
+            paren = True
         while self.peek().type == TokType.IDENT and self.peek().value.lower() not in {"конец"}:
             if self.peek().type == TokType.NEWLINE:
                 break
@@ -557,8 +576,14 @@ class Parser:
             params.append((pname, ptype))
             if self.peek().type == TokType.COMMA:
                 self.advance()
-            else:
-                break
+                continue
+            if paren and self.peek().type == TokType.IDENT:
+                continue
+            if not paren and self.peek().type == TokType.IDENT and self.peek().line == line:
+                continue
+            break
+        if paren and self.peek().type == TokType.RPAREN:
+            self.advance()
         body = self.parse_block(parent_indent)
         return FunctionDef(name, params, body, line)
 
@@ -779,11 +804,23 @@ class Parser:
         """
         if not isinstance(node, (Attr, Name)):
             return node
-        if self.peek().type in (TokType.ASSIGN, TokType.DOT,
-                                TokType.LPAREN, TokType.LBRACK):
+        if self.peek().type in (TokType.ASSIGN, TokType.DOT, TokType.LPAREN):
             return node
+        # '[' — либо индекс (л[0]), либо список-аргумент бесскобочного
+        # вызова (рандом.выбор [1, 2], 2). Список опознаём по запятой
+        # верхнего уровня внутри скобок, а для модульных атрибутов
+        # (это всегда функции) — всегда считаем аргументом.
+        bracket_arg = False
+        if self.peek().type == TokType.LBRACK:
+            if isinstance(node, Attr) and isinstance(node.obj, Name) \
+                    and self._is_module_name(node.obj.name):
+                bracket_arg = True
+            elif self._bracket_has_top_comma(self.pos):
+                bracket_arg = True
+            else:
+                return node
 
-        has_args = self._starts_expr(self.peek())
+        has_args = bracket_arg or self._starts_expr(self.peek())
 
         if isinstance(node, Name):
             # Простое имя: вызываем только при явных аргументах
@@ -806,6 +843,29 @@ class Parser:
             self.advance()
             args.append(self.parse_expr())
         return Call(node, args, node.line)
+
+    def _bracket_has_top_comma(self, pos):
+        """Есть ли запятая на верхнем уровне скобок, начиная с pos?
+
+        Отличает список [1, 2] от индекса [0]: в индексе запятой
+        верхнего уровня быть не может.
+        """
+        depth = 0
+        i = pos
+        while i < len(self.tokens):
+            tt = self.tokens[i].type
+            if tt in (TokType.LPAREN, TokType.LBRACK, TokType.LBRACE):
+                depth += 1
+            elif tt in (TokType.RPAREN, TokType.RBRACK, TokType.RBRACE):
+                depth -= 1
+                if depth <= 0:
+                    return False
+            elif tt == TokType.COMMA and depth == 1:
+                return True
+            elif tt == TokType.EOF:
+                return False
+            i += 1
+        return False
 
     def parse_primary(self):
         t = self.peek()

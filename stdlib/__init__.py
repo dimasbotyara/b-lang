@@ -36,7 +36,10 @@ def load_module(name):
     global _registry
     if _registry is None:
         _discover()
-    return _registry.get(name)
+    if name in _registry:
+        return _registry[name]
+    # Импорт нечувствителен к регистру: импорт Рандом — ок
+    return _registry.get(name.lower())
 
 def all_modules():
     global _registry

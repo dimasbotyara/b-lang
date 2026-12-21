@@ -16,7 +16,7 @@ def build(filename, keep_py=False):
     src = Path(filename).resolve()
     if not src.exists():
         cprint(f"❌ Файл не найден: {filename}", fg="коралловый")
-        return
+        return False
 
     name = src.stem
     cprint(f"🔨 Сборка {name}...", fg="бирюзовый", styles=["bold"])
@@ -26,10 +26,14 @@ def build(filename, keep_py=False):
     try:
         py_code = transpile_file(str(src))
     except Exception as e:
-        cprint(f"❌ Ошибка транспиляции: {e}", fg="коралловый")
-        import traceback
-        cprint(traceback.format_exc(), fg="серый", styles=["dim"])
-        return
+        from core.errors import BError, handle_error
+        if isinstance(e, BError):
+            handle_error(e, str(src))
+        else:
+            cprint(f"❌ Ошибка транспиляции: {e}", fg="коралловый")
+            import traceback
+            cprint(traceback.format_exc(), fg="серый", styles=["dim"])
+        return False
 
     py_path = src.with_suffix(".py")
     py_path.write_text(py_code, encoding="utf-8")
@@ -41,7 +45,9 @@ def build(filename, keep_py=False):
     except ImportError:
         cprint("❌ Нужен PyInstaller: pip install pyinstaller", fg="коралловый")
         cprint(f"💡 Python-файл сохранён: {py_path}", fg="бирюзовый")
-        return
+        # Не удаляем .py в finally — на него только что сослались пользователю
+        keep_py = True
+        return False
 
     # 3. Сборка
     cprint("📦 PyInstaller...", fg="серый")
@@ -60,11 +66,12 @@ def build(filename, keep_py=False):
         if result.returncode != 0:
             cprint("❌ PyInstaller упал:", fg="коралловый")
             cprint(result.stderr[-1000:], fg="серый", styles=["dim"])
-            return
+            return False
 
         exe_name = name + (".exe" if os.name == "nt" else "")
         exe_path = src.parent / "dist" / exe_name
         cprint(f"✅ Готово: {exe_path}", fg="зелёный", styles=["bold"])
+        return True
     finally:
         # Чистим промежуточные файлы
         if not keep_py:
