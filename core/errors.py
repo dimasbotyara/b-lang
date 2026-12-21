@@ -18,7 +18,7 @@ class BImportError(BError): pass
 
 def _detect_file_lang(filename):
     try:
-        src = Path(filename).read_text(encoding="utf-8")
+        src = Path(filename).read_text(encoding="utf-8-sig")
         return detect_lang(src)
     except Exception:
         return "ru"

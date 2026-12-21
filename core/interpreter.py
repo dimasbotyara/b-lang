@@ -75,7 +75,14 @@ class BClass:
 class BInstance:
     def __init__(self, cls):
         self.cls = cls
-        self.fields = dict(cls.attrs)
+        # Мутабельные атрибуты класса копируем на каждый экземпляр,
+        # иначе список из класса был общим для всех объектов
+        self.fields = {
+            k: (list(v) if isinstance(v, list)
+                else dict(v) if isinstance(v, dict)
+                else set(v) if isinstance(v, set) else v)
+            for k, v in cls.attrs.items()
+        }
     def __repr__(self):
         return f"<{self.cls.name}>"
 
@@ -101,6 +108,8 @@ class Interpreter:
         """Регистрируем встроенные функции."""
         self.global_scope.vars["цвет"] = self._make_color_module()
         self.global_scope.vars["color"] = self.global_scope.vars["цвет"]
+        self.global_scope.vars["Цвет"] = self.global_scope.vars["цвет"]
+        self.global_scope.vars["Color"] = self.global_scope.vars["цвет"]
 
     def _make_color_module(self):
         """Модуль-псевдообъект для цвет.радуга и т.д."""
@@ -120,7 +129,7 @@ class Interpreter:
     def run(self, program):
         if self.filename:
             try:
-                src = Path(self.filename).read_text(encoding="utf-8")
+                src = Path(self.filename).read_text(encoding="utf-8-sig")
                 self.lang = detect_lang(src)
             except: pass
 
@@ -129,6 +138,7 @@ class Interpreter:
             cprint(label, fg="бирюзовый", styles=["bold"])
 
         start = time.time()
+        stmt = None
         try:
             for stmt in program.body:
                 self.exec_stmt(stmt, self.global_scope)
@@ -184,7 +194,13 @@ class Interpreter:
         elif isinstance(target, Index):
             obj = self.eval_expr(target.obj, scope)
             idx = self.eval_expr(target.idx, scope)
-            obj[idx] = value
+            try:
+                obj[idx] = value
+            except Exception:
+                raise BRuntimeError(
+                    f"Нельзя присвоить элемент по индексу в {self._type_name(obj)}",
+                    line=node.line,
+                    hint="Присваивать по индексу можно только список или словарь")
         elif isinstance(target, Attr):
             obj = self.eval_expr(target.obj, scope)
             if isinstance(obj, BInstance):
@@ -222,52 +238,73 @@ class Interpreter:
                 and isinstance(node.func.obj, Name)
                 and node.func.obj.name.lower() in ("цвет", "color", "богатый", "rich"))
 
+    # Блоки if/while/for/try выполняются в ТЕКУЩЕЙ области видимости
+    # (как в сгенерированном Python): переменная, объявленная через
+    # «пусть» внутри блока, видна после него. Раньше каждый блок получал
+    # дочерний Scope, и интерпретатор расходился с транспайлером.
+
     def exec_If(self, node, scope):
         if self._truthy(self.eval_expr(node.cond, scope)):
-            self._exec_block(node.body, Scope(scope))
+            self._exec_block(node.body, scope)
             return
         for econd, ebody in node.elifs:
             if self._truthy(self.eval_expr(econd, scope)):
-                self._exec_block(ebody, Scope(scope))
+                self._exec_block(ebody, scope)
                 return
         if node.else_body:
-            self._exec_block(node.else_body, Scope(scope))
+            self._exec_block(node.else_body, scope)
 
     def exec_While(self, node, scope):
-        try:
-            while self._truthy(self.eval_expr(node.cond, scope)):
-                try:
-                    self._exec_block(node.body, Scope(scope))
-                except BreakSignal:
-                    break
-                except ContinueSignal:
-                    continue
-        except KeyboardInterrupt:
-            cprint("\n☠️  Прервано", fg="коралловый"); return
+        while self._truthy(self.eval_expr(node.cond, scope)):
+            try:
+                self._exec_block(node.body, scope)
+            except BreakSignal:
+                break
+            except ContinueSignal:
+                continue
 
     def exec_For(self, node, scope):
         if node.iterable is not None:
             it = self.eval_expr(node.iterable, scope)
-            for v in it:
+            try:
+                iterator = iter(it)
+            except TypeError:
+                raise BRuntimeError(
+                    f"Нельзя пройтись циклом по {self._type_name(it)}",
+                    line=node.line,
+                    hint="Цикл «для … в …» работает по списку, строке или словарю")
+            for v in iterator:
                 scope.set(node.var, v, declare=True)
                 try:
-                    self._exec_block(node.body, Scope(scope))
+                    self._exec_block(node.body, scope)
                 except BreakSignal: break
                 except ContinueSignal: continue
         else:
             start = self.eval_expr(node.start, scope)
             end = self.eval_expr(node.end, scope)
             step = self.eval_expr(node.step, scope) if node.step else 1
+            try:
+                start_i, end_i, step_i = int(start), int(end), int(step)
+            except (TypeError, ValueError):
+                raise BRuntimeError(
+                    "Границы и шаг цикла должны быть числами",
+                    line=node.line,
+                    hint="Проверь значения в заголовке цикла")
+            if step_i == 0:
+                raise BRuntimeError(
+                    "Шаг цикла не может быть 0",
+                    line=node.line,
+                    hint="Используй шаг 1, 2 или -1")
             # по умолчанию включительно
             if not node.exclusive:
-                if step > 0: end_v = end + 1
-                else: end_v = end - 1
+                if step_i > 0: end_v = end_i + 1
+                else: end_v = end_i - 1
             else:
-                end_v = end
-            for v in range(int(start), int(end_v), int(step)):
+                end_v = end_i
+            for v in range(start_i, end_v, step_i):
                 scope.set(node.var, v, declare=True)
                 try:
-                    self._exec_block(node.body, Scope(scope))
+                    self._exec_block(node.body, scope)
                 except BreakSignal: break
                 except ContinueSignal: continue
 
@@ -311,30 +348,28 @@ class Interpreter:
 
     def exec_Try(self, node, scope):
         try:
-            self._exec_block(node.body, Scope(scope))
+            self._exec_block(node.body, scope)
         except (ReturnSignal, BreakSignal, ContinueSignal):
             # Сигналы управления ПРОХОДЯТ сквозь try — иначе return/break
             # внутри try молча теряются, а catch срабатывает на пустом месте
             raise
         except BError as e:
             if node.catch_body:
-                cs = Scope(scope)
                 if node.catch_var:
-                    cs.set(node.catch_var, str(e.message), declare=True)
-                self._exec_block(node.catch_body, cs)
+                    scope.set(node.catch_var, str(e.message), declare=True)
+                self._exec_block(node.catch_body, scope)
             else:
                 raise
         except Exception as e:
             if node.catch_body:
-                cs = Scope(scope)
                 if node.catch_var:
-                    cs.set(node.catch_var, str(e), declare=True)
-                self._exec_block(node.catch_body, cs)
+                    scope.set(node.catch_var, str(e), declare=True)
+                self._exec_block(node.catch_body, scope)
             else:
                 raise
         finally:
             if node.finally_body:
-                self._exec_block(node.finally_body, Scope(scope))
+                self._exec_block(node.finally_body, scope)
 
     def exec_Throw(self, node, scope):
         v = self.eval_expr(node.value, scope)
@@ -374,10 +409,12 @@ class Interpreter:
     def eval_BinOp(self, n, s):
         op = n.op
         l = self.eval_expr(n.left, s)
+        # «и»/«или» возвращают значение операнда (как в Python у
+        # транспайлера), а не bool: 0 или 5 → 5, "x" и "y" → "y"
         if op == "and":
-            return self._truthy(l) and self._truthy(self.eval_expr(n.right, s))
+            return self.eval_expr(n.right, s) if self._truthy(l) else l
         if op == "or":
-            return self._truthy(l) or self._truthy(self.eval_expr(n.right, s))
+            return l if self._truthy(l) else self.eval_expr(n.right, s)
         r = self.eval_expr(n.right, s)
         try:
             if op == "+":
@@ -415,7 +452,14 @@ class Interpreter:
 
     def eval_UnaryOp(self, n, s):
         v = self.eval_expr(n.operand, s)
-        if n.op == "-": return -v
+        if n.op == "-":
+            try:
+                return -v
+            except Exception:
+                raise BRuntimeError(
+                    f"Нельзя применить минус к {self._type_name(v)}",
+                    line=n.line,
+                    hint="Минус работает только с числами")
         if n.op == "not": return not self._truthy(v)
         return v
 
@@ -485,8 +529,16 @@ class Interpreter:
         return raw
 
     # ---------- вспомогательные ----------
+    def _check_arity(self, name, expected, args, line):
+        if len(args) != expected:
+            raise BRuntimeError(
+                f"'{name}' ожидает аргументов: {expected}, передано: {len(args)}",
+                line=line,
+                hint="Проверь вызов — должно быть ровно столько аргументов, сколько параметров")
+
     def _call(self, func, args, line):
         if isinstance(func, BFunction):
+            self._check_arity(func.name, len(func.params), args, line)
             scope = Scope(func.closure)
             for (pname, ptype), val in zip(func.params, args):
                 if ptype and ptype != "any":
@@ -496,11 +548,16 @@ class Interpreter:
                 self._exec_block(func.body, scope)
             except ReturnSignal as r:
                 return r.value
+            except BreakSignal:
+                raise BRuntimeError("'прервать' можно только внутри цикла", line=line)
+            except ContinueSignal:
+                raise BRuntimeError("'продолжить' можно только внутри цикла", line=line)
             return None
         if isinstance(func, BClass):
             inst = BInstance(func)
             if "инит" in func.methods or "init" in func.methods:
                 init = func.methods.get("инит") or func.methods.get("init")
+                self._check_arity(func.name, len(init.params), args, line)
                 scope = Scope(init.closure)
                 scope.set("я", inst, declare=True)
                 scope.set("self", inst, declare=True)
@@ -509,9 +566,19 @@ class Interpreter:
                 try:
                     self._exec_block(init.body, scope)
                 except ReturnSignal: pass
+                except BreakSignal:
+                    raise BRuntimeError("'прервать' можно только внутри цикла", line=line)
+                except ContinueSignal:
+                    raise BRuntimeError("'продолжить' можно только внутри цикла", line=line)
+            elif args:
+                raise BRuntimeError(
+                    f"Класс '{func.name}' не принимает аргументы (нет функции инит)",
+                    line=line,
+                    hint=f"Добавь в класс {func.name} функцию инит с параметрами")
             return inst
         if isinstance(func, tuple) and func[0] == "method":
             _, inst, bfn = func
+            self._check_arity(bfn.name, len(bfn.params), args, line)
             scope = Scope(bfn.closure)
             scope.set("я", inst, declare=True)
             scope.set("self", inst, declare=True)
@@ -521,6 +588,10 @@ class Interpreter:
                 self._exec_block(bfn.body, scope)
             except ReturnSignal as r:
                 return r.value
+            except BreakSignal:
+                raise BRuntimeError("'прервать' можно только внутри цикла", line=line)
+            except ContinueSignal:
+                raise BRuntimeError("'продолжить' можно только внутри цикла", line=line)
             return None
         if callable(func):
             # Python-функция (из stdlib или встроенная).
@@ -559,6 +630,9 @@ class Interpreter:
         raise BRuntimeError(f"Нельзя вызвать {type(func).__name__}", line=line)
 
     def _coerce(self, value, type_, line=None):
+        # ничего остаётся ничем для любого типа (не "None"/0/пустой список)
+        if value is None:
+            return None
         try:
             if type_ == "number":
                 if isinstance(value, bool): return int(value)
@@ -569,6 +643,8 @@ class Interpreter:
                     return int(v)
                 return 0
             if type_ == "string":
+                if value is True: return "истина"
+                if value is False: return "ложь"
                 return str(value)
             if type_ == "bool":
                 return bool(value) and value not in ("", "ложь", "false", "0", 0)
@@ -606,6 +682,7 @@ class Interpreter:
         return str(v)
 
     def _type_name(self, v):
+        if v is None: return "ничего"
         if isinstance(v, bool): return "бул"
         if isinstance(v, int): return "число"
         if isinstance(v, float): return "число"

@@ -96,7 +96,7 @@ def main():
     if args[0] in ("--проверка-кода", "--check-code", "--tc"):
         if len(args) < 2:
             print("❌ Укажи файл для проверки! Пример: b --проверка-кода hello.b")
-            return
+            sys.exit(1)
 
         from core.lexer import tokenize
         from core.parser import Parser
@@ -112,7 +112,7 @@ def main():
         cprint(f"🔍 Анализ кода {filename}...", fg="бирюзовый", styles=["bold"])
 
         try:
-            src = Path(filename).read_text(encoding="utf-8")
+            src = Path(filename).read_text(encoding="utf-8-sig")
 
             # Шаг 1: Лексер
             cprint("  [1/3] Токенизация (Лексер)...", fg="серый")
@@ -191,7 +191,8 @@ def main():
         if not os.path.exists(args[1]):
             print(f"❌ Файл не найден: {args[1]}")
             sys.exit(1)
-        build(args[1])
+        if not build(args[1]):
+            sys.exit(1)
         return
 
     # --- Дебаггер ---
@@ -207,7 +208,7 @@ def main():
             print(f"❌ Файл не найден: {args[1]}")
             sys.exit(1)
         try:
-            src = Path(args[1]).read_text(encoding="utf-8")
+            src = Path(args[1]).read_text(encoding="utf-8-sig")
             tokens = tokenize(src)
             ast = Parser(tokens).parse()
             Interpreter(debug=True, filename=args[1]).run(ast)
@@ -234,7 +235,7 @@ def main():
     from core.errors import BError, handle_error
 
     try:
-        src = Path(filename).read_text(encoding="utf-8")
+        src = Path(filename).read_text(encoding="utf-8-sig")
         tokens = tokenize(src)
         ast = Parser(tokens).parse()
         Interpreter(filename=filename).run(ast)
